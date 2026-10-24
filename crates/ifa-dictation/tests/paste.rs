@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ifa_dictation::paste::{
-    paste_text, Budget, Clipboard, ClipboardAccess, Clock, CopyReason, FocusGuard, KeySender,
-    PasteOpts, PasteOutcome, PasteQueue, Snapshot,
+    paste_text, Budget, Clipboard, ClipboardAccess, Clock, CopyReason, FieldCheck, FocusGuard,
+    FocusProbe, KeySender, PasteOpts, PasteOutcome, PasteQueue, PublishError, Snapshot,
+    TYPING_CHUNK_GRAPHEMES,
 };
 
 const TEXT: &str = "Bonjour Awa, voilà le devis — à demain 👍";
@@ -29,6 +30,13 @@ struct World {
     user_copy_after: Option<Duration>,
     chord_fails: bool,
     typed: String,
+    /// Each `type_text` call, in order.
+    chunks: Vec<String>,
+    /// The owner copies something between the snapshot and the publish.
+    copy_before_publish: bool,
+    /// `FocusProbe::unchanged` answers true this many times, then false.
+    focus_stays_for: Option<usize>,
+    focus_checks: usize,
 }
 
 type Shared = Arc<Mutex<World>>;
@@ -49,6 +57,10 @@ fn world() -> Shared {
         user_copy_after: None,
         chord_fails: false,
         typed: String::new(),
+        chunks: Vec::new(),
+        copy_before_publish: false,
+        focus_stays_for: None,
+        focus_checks: 0,
     }))
 }
 
@@ -92,22 +104,43 @@ impl World {
 struct FakeClip(Shared);
 struct FakeKeys(Shared);
 struct FakeClock(Shared);
+struct FakeFocus(Shared, FocusGuard);
+
+impl FocusProbe for FakeFocus {
+    fn check(&self) -> FocusGuard {
+        self.1
+    }
+    fn unchanged(&self, before: &FocusGuard) -> bool {
+        assert_eq!(*before, self.1);
+        let mut w = self.0.lock().unwrap();
+        w.focus_checks += 1;
+        w.log.push("focus-check".into());
+        w.focus_stays_for.is_none_or(|n| w.focus_checks <= n)
+    }
+}
 
 impl Clipboard for FakeClip {
     fn access(&self) -> ClipboardAccess {
         self.0.lock().unwrap().access
     }
-    fn snapshot(&mut self, _budget: Budget) -> Option<Snapshot> {
+    fn snapshot(&mut self, _budget: Budget) -> Option<(Snapshot, u64)> {
         let mut w = self.0.lock().unwrap();
         w.log.push("snapshot".into());
         if w.over_budget {
             None
         } else {
-            Some(w.clipboard.clone())
+            Some((w.clipboard.clone(), w.change))
         }
     }
-    fn publish_promise(&mut self, text: &str) -> Result<u64, String> {
+    fn publish_promise(&mut self, text: &str, seen: u64) -> Result<u64, PublishError> {
         let mut w = self.0.lock().unwrap();
+        if w.copy_before_publish {
+            w.change += 1;
+        }
+        if w.change != seen {
+            w.log.push("publish-refused".into());
+            return Err(PublishError::Moved);
+        }
         let ms = w.ms();
         w.log.push(format!("publish@{ms}"));
         w.clipboard = Snapshot {
@@ -135,8 +168,13 @@ impl Clipboard for FakeClip {
     fn owner_lost(&self) -> bool {
         false
     }
-    fn restore(&mut self, s: Snapshot) {
+    fn restore(&mut self, s: Snapshot, ours: Option<u64>) {
         let mut w = self.0.lock().unwrap();
+        // The platform re-checks ownership inside the restore itself.
+        if ours.is_some_and(|c| c != w.change) {
+            w.log.push("restore-skipped".into());
+            return;
+        }
         let ms = w.ms();
         w.log.push(format!("restore@{ms}"));
         w.clipboard = s;
@@ -164,6 +202,7 @@ impl KeySender for FakeKeys {
         let mut w = self.0.lock().unwrap();
         w.log.push("type".into());
         w.typed.push_str(t);
+        w.chunks.push(t.to_string());
         Ok(())
     }
 }
@@ -193,19 +232,27 @@ fn opts() -> PasteOpts {
 
 const OPEN: FocusGuard = FocusGuard {
     secure_input: false,
-    secure_field: false,
+    field: FieldCheck::NotSecure,
     takes_text: None,
+    target: None,
 };
 
 fn run(w: &Shared, text: &str, opts: &PasteOpts, guard: &FocusGuard) -> PasteOutcome {
     let mut clip = FakeClip(w.clone());
     let mut keys = FakeKeys(w.clone());
     let clock = FakeClock(w.clone());
-    paste_text(text, opts, &mut clip, &mut keys, guard, &clock)
+    let focus = FakeFocus(w.clone(), *guard);
+    paste_text(text, opts, &mut clip, &mut keys, &focus, &clock)
 }
 
 fn log(w: &Shared) -> Vec<String> {
-    w.lock().unwrap().log.clone()
+    w.lock()
+        .unwrap()
+        .log
+        .iter()
+        .filter(|l| *l != "focus-check")
+        .cloned()
+        .collect()
 }
 
 fn restore_ms(w: &Shared) -> Option<u128> {
@@ -295,7 +342,7 @@ fn secure_input_never_pastes() {
 fn secure_field_never_touches_clipboard() {
     let w = world();
     let guard = FocusGuard {
-        secure_field: true,
+        field: FieldCheck::Secure,
         ..OPEN
     };
     assert_eq!(
@@ -419,7 +466,7 @@ fn pastes_are_serialised() {
     let queue = Arc::new(PasteQueue::new(
         Box::new(FakeClip(w.clone())),
         Box::new(FakeKeys(w.clone())),
-        Box::new(|| OPEN),
+        Box::new(FakeFocus(w.clone(), OPEN)),
         Box::new(FakeClock(w.clone())),
     ));
     let threads: Vec<_> = (0..4)
@@ -442,4 +489,124 @@ fn pastes_are_serialised() {
         assert_eq!(chunk, one);
     }
     assert_eq!(w.lock().unwrap().clipboard, owner_clipboard());
+}
+
+#[test]
+fn unknown_field_never_pastes() {
+    for access in [ClipboardAccess::Allowed, ClipboardAccess::WouldAsk] {
+        let w = world();
+        w.lock().unwrap().access = access;
+        let guard = FocusGuard {
+            field: FieldCheck::Unknown,
+            ..OPEN
+        };
+        assert_eq!(
+            run(&w, TEXT, &opts(), &guard),
+            PasteOutcome::CopiedOnly(CopyReason::UnknownField)
+        );
+        assert!(log(&w).is_empty());
+        assert_eq!(w.lock().unwrap().clipboard, owner_clipboard());
+    }
+}
+
+/// A dictation long enough to need several typing chunks.
+fn long_text() -> String {
+    "Awa vient demain à 15 h, avec Koffi. ".repeat(10)
+}
+
+#[test]
+fn typing_is_chunked_and_checked() {
+    let w = world();
+    w.lock().unwrap().access = ClipboardAccess::WouldAsk;
+    let text = long_text();
+    assert_eq!(run(&w, &text, &opts(), &OPEN), PasteOutcome::Typed);
+    let g = w.lock().unwrap();
+    assert_eq!(g.typed, text);
+    assert!(g.chunks.len() > 1);
+    for c in &g.chunks {
+        assert!(c.chars().count() <= TYPING_CHUNK_GRAPHEMES);
+    }
+    // One focus check before every chunk.
+    let mut seen_check = false;
+    for l in &g.log {
+        match l.as_str() {
+            "focus-check" => seen_check = true,
+            "type" => {
+                assert!(seen_check, "a chunk typed without a focus check");
+                seen_check = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn focus_change_stops_typing() {
+    let w = world();
+    {
+        let mut g = w.lock().unwrap();
+        g.access = ClipboardAccess::WouldAsk;
+        g.focus_stays_for = Some(2);
+    }
+    assert_eq!(
+        run(&w, &long_text(), &opts(), &OPEN),
+        PasteOutcome::CopiedOnly(CopyReason::FocusChanged)
+    );
+    assert_eq!(w.lock().unwrap().chunks.len(), 2);
+}
+
+#[test]
+fn focus_change_before_chord_restores_and_sends_nothing() {
+    let w = world();
+    w.lock().unwrap().focus_stays_for = Some(0);
+    assert_eq!(
+        run(&w, TEXT, &opts(), &OPEN),
+        PasteOutcome::CopiedOnly(CopyReason::FocusChanged)
+    );
+    let l = log(&w);
+    assert!(!l.iter().any(|e| e.starts_with("chord")));
+    assert_eq!(restore_ms(&w), Some(0));
+    assert_eq!(w.lock().unwrap().clipboard, owner_clipboard());
+}
+
+#[test]
+fn typed_text_never_presses_enter() {
+    for text in [
+        "Bonne journée,\nAwa",
+        "Awa\r\nKoffi",
+        "Awa\tKoffi",
+        "Awa\u{7}",
+    ] {
+        let w = world();
+        w.lock().unwrap().access = ClipboardAccess::WouldAsk;
+        assert_eq!(
+            run(&w, text, &opts(), &OPEN),
+            PasteOutcome::CopiedOnly(CopyReason::NotTypable)
+        );
+        assert!(log(&w).is_empty(), "nothing typed for {text:?}");
+    }
+    // A paste keeps its line breaks (the app gets them as pasted text, not as Enter).
+    let w = world();
+    assert_eq!(
+        run(&w, "Bonne journée,\nAwa", &opts(), &OPEN),
+        PasteOutcome::Pasted { read_ms: 30 }
+    );
+}
+
+#[test]
+fn copy_between_snapshot_and_publish_types_instead() {
+    let w = world();
+    w.lock().unwrap().copy_before_publish = true;
+    assert_eq!(run(&w, TEXT, &opts(), &OPEN), PasteOutcome::Typed);
+    let l = log(&w);
+    assert_eq!(l, ["snapshot", "publish-refused", "type"]);
+    // The owner's new copy is left alone.
+    assert!(restore_ms(&w).is_none());
+}
+
+#[test]
+fn debug_never_shows_contents() {
+    let shown = format!("{:?}", owner_clipboard());
+    assert!(!shown.contains("Koffi") && !shown.contains("rtf") && !shown.contains("80"));
+    assert!(shown.contains('2'), "counts are shown: {shown}");
 }

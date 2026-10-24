@@ -1,7 +1,8 @@
 //! Paste on Windows. Ported from Handy `src-tauri/src/paste_tx/windows.rs` (MIT, (c) 2025 CJ
 //! Pais): full-format snapshot, the text published as delayed rendering (`WM_RENDERFORMAT` is
 //! the read receipt) by a message-only window on its own thread, out of clipboard monitoring,
-//! Win+V history and cloud sync; restore by that window, guarded by the sequence number.
+//! Win+V history and cloud sync; restore by that window, only while it still owns the
+//! clipboard (the sequence number may move when the text is rendered on read).
 //! Ctrl+V through `SendInput` from Coucou `windows/src-tauri/src/flow/os_windows.rs`
 //! (`send_paste`; MIT, (c) 2026 Louis Raillé). `SendInput` into an elevated window is blocked
 //! (UIPI) without an error: no read arrives and the outcome says so.
@@ -29,7 +30,7 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL, VK_RETURN, VK_TAB, VK_V,
+    KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
@@ -38,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RENDERALLFORMATS, WM_RENDERFORMAT, WNDCLASSW,
 };
 
-use crate::paste::{Budget, Clipboard, ClipboardAccess, Clock, KeySender, Snapshot};
+use crate::paste::{Budget, Clipboard, ClipboardAccess, Clock, KeySender, PublishError, Snapshot};
 
 const CLASS_NAME: PCWSTR = w!("IfaDictationPasteWindow");
 /// Restore the snapshot put in `Shared::restore`, then quit.
@@ -52,7 +53,8 @@ struct Shared {
     text: Vec<u16>,
     last_read: Mutex<Option<Instant>>,
     lost: AtomicBool,
-    restore: Mutex<Option<Snapshot>>,
+    /// The snapshot to put back, and whether to check first that the clipboard is still ours.
+    restore: Mutex<Option<(Snapshot, bool)>>,
     /// The snapshot is back: the window owns it, never render the text over it.
     restored: AtomicBool,
 }
@@ -61,6 +63,8 @@ struct Tx {
     shared: Arc<Shared>,
     /// The message-only window (HWND is not `Send`).
     hwnd: isize,
+    /// Sequence number right after the publish.
+    seq: u32,
     thread: JoinHandle<()>,
 }
 
@@ -89,6 +93,8 @@ fn skipped(format: u32) -> bool {
     ]
     .iter()
     .any(|f| u32::from(f.0) == format)
+        // CF_PRIVATEFIRST..CF_GDIOBJLAST: handles that are not global memory.
+        || (0x0200..=0x03FF).contains(&format)
 }
 
 /// Opens the clipboard, retrying while another program holds it.
@@ -188,10 +194,18 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         (WM_RESTORE, Some(s)) => {
-            if let Some(snap) = lock(&s.restore).take() {
-                // SAFETY: our own window owns the restored data.
-                unsafe { restore_into(Some(hwnd), &snap) };
-                s.restored.store(true, Ordering::SeqCst);
+            if let Some((snap, check)) = lock(&s.restore).take() {
+                // Checked in the same step as the write: a copy by the owner wins.
+                // SAFETY: owner read; our own window then owns the restored data.
+                let ours = unsafe { GetClipboardOwner() }
+                    .map(|o| o == hwnd)
+                    .unwrap_or(false)
+                    && !s.lost.load(Ordering::SeqCst);
+                if !check || ours {
+                    // SAFETY: as above.
+                    unsafe { restore_into(Some(hwnd), &snap) };
+                    s.restored.store(true, Ordering::SeqCst);
+                }
             }
             // SAFETY: ends this thread's message loop.
             unsafe { PostQuitMessage(0) };
@@ -234,13 +248,15 @@ unsafe fn publish_formats() -> Result<(), String> {
     Ok(())
 }
 
-fn pump(shared: Arc<Shared>, ready: std::sync::mpsc::Sender<Result<(isize, u32), String>>) {
+type Ready = std::sync::mpsc::Sender<Result<(isize, u32), PublishError>>;
+
+fn pump(shared: Arc<Shared>, seen: u32, ready: Ready) {
     static CLASS: Once = Once::new();
     // SAFETY: window created, used and destroyed on this thread; the Arc given to the window is
     // released after DestroyWindow.
     unsafe {
         let Ok(module) = GetModuleHandleW(None) else {
-            let _ = ready.send(Err("no module handle".into()));
+            let _ = ready.send(Err(PublishError::Failed("no module handle".into())));
             return;
         };
         CLASS.call_once(|| {
@@ -268,24 +284,30 @@ fn pump(shared: Arc<Shared>, ready: std::sync::mpsc::Sender<Result<(isize, u32),
         ) {
             Ok(h) => h,
             Err(e) => {
-                let _ = ready.send(Err(e.to_string()));
+                let _ = ready.send(Err(PublishError::Failed(e.to_string())));
                 return;
             }
         };
         let raw = Arc::into_raw(shared);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw as isize);
         let published = if open(Some(hwnd)) {
-            let r = publish_formats();
+            // The owner copied since the snapshot: publishing would overwrite that copy.
+            let r = if GetClipboardSequenceNumber() != seen {
+                Err(PublishError::Moved)
+            } else {
+                publish_formats().map_err(PublishError::Failed)
+            };
             let _ = CloseClipboard();
             r
         } else {
-            Err("clipboard busy".into())
+            Err(PublishError::Failed("clipboard busy".into()))
         };
         match published {
             Ok(()) => {
                 let _ = ready.send(Ok((hwnd.0 as isize, GetClipboardSequenceNumber())));
                 let mut msg = MSG::default();
-                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                // 0 is WM_QUIT, -1 an error: both end the loop.
+                while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                     DispatchMessageW(&msg);
                 }
             }
@@ -317,7 +339,7 @@ impl Clipboard for WinClipboard {
         ClipboardAccess::Allowed
     }
 
-    fn snapshot(&mut self, budget: Budget) -> Option<Snapshot> {
+    fn snapshot(&mut self, budget: Budget) -> Option<(Snapshot, u64)> {
         let start = Instant::now();
         // SAFETY: opened and closed here; each handle read under GlobalLock within its size.
         unsafe {
@@ -363,18 +385,21 @@ impl Clipboard for WinClipboard {
                 ));
                 let _ = GlobalUnlock(hg);
             }
+            let seq = u64::from(GetClipboardSequenceNumber());
             let _ = CloseClipboard();
-            ok.then(|| Snapshot {
-                items: if entry.is_empty() {
+            ok.then(|| {
+                let items = if entry.is_empty() {
                     Vec::new()
                 } else {
                     vec![entry]
-                },
+                };
+                (Snapshot { items }, seq)
             })
         }
     }
 
-    fn publish_promise(&mut self, text: &str) -> Result<u64, String> {
+    fn publish_promise(&mut self, text: &str, seen: u64) -> Result<u64, PublishError> {
+        let seen = u32::try_from(seen).map_err(|_| PublishError::Moved)?;
         self.end_with(WM_END);
         let shared = Arc::new(Shared {
             text: text.encode_utf16().chain(std::iter::once(0)).collect(),
@@ -384,13 +409,14 @@ impl Clipboard for WinClipboard {
         let for_pump = shared.clone();
         let thread = std::thread::Builder::new()
             .name("ifa-dictation-paste".into())
-            .spawn(move || pump(for_pump, ready_tx))
-            .map_err(|e| e.to_string())?;
+            .spawn(move || pump(for_pump, seen, ready_tx))
+            .map_err(|e| PublishError::Failed(e.to_string()))?;
         match ready_rx.recv_timeout(Duration::from_secs(2)) {
             Ok(Ok((hwnd, seq))) => {
                 self.tx = Some(Tx {
                     shared,
                     hwnd,
+                    seq,
                     thread,
                 });
                 Ok(u64::from(seq))
@@ -399,7 +425,7 @@ impl Clipboard for WinClipboard {
                 let _ = thread.join();
                 Err(e)
             }
-            Err(_) => Err("paste window did not start".into()),
+            Err(_) => Err(PublishError::Failed("paste window did not start".into())),
         }
     }
 
@@ -408,6 +434,17 @@ impl Clipboard for WinClipboard {
     }
 
     fn change_count(&self) -> u64 {
+        // While our window owns the clipboard nothing else was copied, even if rendering the
+        // text on read moved the sequence number.
+        if let Some(tx) = &self.tx {
+            // SAFETY: owner read.
+            let owner = unsafe { GetClipboardOwner() };
+            if owner.map(|o| o.0 as isize == tx.hwnd).unwrap_or(false)
+                && !tx.shared.lost.load(Ordering::SeqCst)
+            {
+                return u64::from(tx.seq);
+            }
+        }
         // SAFETY: no arguments.
         u64::from(unsafe { GetClipboardSequenceNumber() })
     }
@@ -418,10 +455,10 @@ impl Clipboard for WinClipboard {
             .is_none_or(|t| t.shared.lost.load(Ordering::SeqCst))
     }
 
-    fn restore(&mut self, s: Snapshot) {
+    fn restore(&mut self, s: Snapshot, ours: Option<u64>) {
         match &self.tx {
             Some(tx) => {
-                *lock(&tx.shared.restore) = Some(s);
+                *lock(&tx.shared.restore) = Some((s, ours.is_some()));
                 self.end_with(WM_RESTORE);
             }
             // The publish failed part way: best effort without an owner window.
@@ -474,23 +511,16 @@ impl KeySender for WinKeys {
     }
 
     fn type_text(&mut self, t: &str) -> Result<(), String> {
-        let none = KEYBD_EVENT_FLAGS(0);
+        // Never Enter or Tab: the caller refuses such text; this is the second lock.
+        if t.chars().any(char::is_control) {
+            return Err("control character in typed text".into());
+        }
         let mut inputs = Vec::new();
         for c in t.chars() {
-            match c {
-                '\r' => {}
-                '\n' | '\t' => {
-                    let vk = if c == '\n' { VK_RETURN } else { VK_TAB };
-                    inputs.push(key(vk, 0, none));
-                    inputs.push(key(vk, 0, KEYEVENTF_KEYUP));
-                }
-                _ => {
-                    let mut units = [0u16; 2];
-                    for u in c.encode_utf16(&mut units) {
-                        inputs.push(key(VIRTUAL_KEY(0), *u, KEYEVENTF_UNICODE));
-                        inputs.push(key(VIRTUAL_KEY(0), *u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
-                    }
-                }
+            let mut units = [0u16; 2];
+            for u in c.encode_utf16(&mut units) {
+                inputs.push(key(VIRTUAL_KEY(0), *u, KEYEVENTF_UNICODE));
+                inputs.push(key(VIRTUAL_KEY(0), *u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
             }
         }
         // In slices, so a busy target keeps up.

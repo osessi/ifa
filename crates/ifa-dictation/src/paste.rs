@@ -8,10 +8,14 @@
 //! and happens only while the clipboard is still ours, so a copy by the owner always wins.
 //! Ifa adds (spike S2): nothing is touched for a secure field or Secure Input; when reading the
 //! clipboard would raise macOS's pasteboard-privacy alert, or the snapshot is too large, the
-//! text is typed instead and the clipboard is never read.
+//! text is typed instead and the clipboard is never read. Typing goes in small chunks, each
+//! after a check that the focus target is the same and Secure Input is off, and never presses
+//! Enter or Tab: text with line breaks, tabs or control characters is not typed.
 
 use std::sync::Mutex;
+
 use std::time::{Duration, Instant};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Most a clipboard snapshot may cost before Ifa types instead (another app's lazy data can be
 /// huge or slow to render).
@@ -68,8 +72,15 @@ pub enum CopyReason {
     SecureInput,
     /// The focused element is a password field.
     SecureField,
+    /// Whether the focused element is a password field could not be read.
+    UnknownField,
     /// The focus is on something that never takes text (a list, a button).
     NoFocusedField,
+    /// The focus moved (another app, window or field) or Secure Input came on mid-way.
+    FocusChanged,
+    /// Typing was the only path and the text has line breaks, tabs or control characters:
+    /// typed, they would press Enter or Tab (send a message, run a command, leave the field).
+    NotTypable,
     /// Nothing read the text before `max_wait`; the clipboard was restored.
     NoRead,
 }
@@ -84,25 +95,49 @@ pub enum ClipboardAccess {
 
 /// Every item of the clipboard with every type's bytes, in order (Windows: one item, keyed by
 /// clipboard format number).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub items: Vec<Vec<(String, Vec<u8>)>>,
+}
+
+// Counts only: the owner's clipboard never reaches a log.
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let entries = self.items.iter().flatten();
+        f.debug_struct("Snapshot")
+            .field("items", &self.items.len())
+            .field("types", &entries.clone().count())
+            .field("bytes", &entries.map(|(_, d)| d.len()).sum::<usize>())
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublishError {
+    /// The clipboard changed since the snapshot (the owner copied): nothing was published.
+    Moved,
+    /// Error kind only.
+    Failed(String),
 }
 
 /// The system clipboard. Implementations never log or keep what they read.
 pub trait Clipboard: Send {
     fn access(&self) -> ClipboardAccess;
-    /// Everything on the clipboard, or `None` when over `budget` or unreadable.
-    fn snapshot(&mut self, budget: Budget) -> Option<Snapshot>;
-    /// Puts `text` up as a promise (rendered on read), marked so clipboard managers skip it.
-    /// Returns the clipboard's change count after the publish.
-    fn publish_promise(&mut self, text: &str) -> Result<u64, String>;
+    /// Everything on the clipboard and its change count, or `None` when over `budget` or
+    /// unreadable.
+    fn snapshot(&mut self, budget: Budget) -> Option<(Snapshot, u64)>;
+    /// Puts `text` up as a promise (rendered on read), marked so clipboard managers skip it,
+    /// only if the change count is still `seen` (checked in the same step as the publish).
+    /// Returns the change count after the publish.
+    fn publish_promise(&mut self, text: &str, seen: u64) -> Result<u64, PublishError>;
     /// When the target last read the promised text.
     fn last_read(&self) -> Option<Instant>;
     fn change_count(&self) -> u64;
     /// Someone else took the clipboard since the publish.
     fn owner_lost(&self) -> bool;
-    fn restore(&mut self, s: Snapshot);
+    /// Puts `s` back; with `ours`, only if the clipboard is still ours (checked in the same
+    /// step as the restore).
+    fn restore(&mut self, s: Snapshot, ours: Option<u64>);
     /// Ends the transaction: the promise's owner goes away.
     fn finish(&mut self);
 }
@@ -110,18 +145,48 @@ pub trait Clipboard: Send {
 pub trait KeySender: Send {
     /// ⌘V on macOS, Ctrl+V on Windows, to the frontmost app.
     fn send_paste(&mut self) -> Result<(), String>;
-    /// Types `t` as Unicode key events (no clipboard).
+    /// Types one short chunk as Unicode key events (no clipboard). Never given control
+    /// characters (no Enter, no Tab).
     fn type_text(&mut self, t: &str) -> Result<(), String>;
+}
+
+/// Is the focused element a password field?
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FieldCheck {
+    Secure,
+    NotSecure,
+    /// Could not be read: treated as secure.
+    #[default]
+    Unknown,
+}
+
+/// Which app and element had the focus when it was checked (opaque ids: pid and an element
+/// hash on macOS, foreground and focus window handles on Windows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusTarget {
+    pub app: u64,
+    pub element: u64,
 }
 
 /// What has the keyboard focus, read just before the paste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FocusGuard {
     pub secure_input: bool,
-    pub secure_field: bool,
+    pub field: FieldCheck,
     /// `Some(false)` only for elements that clearly never take text; `None` when unknown
     /// (Electron and Chromium report groups while a text box has the focus).
     pub takes_text: Option<bool>,
+    /// `None` when it could not be read.
+    pub target: Option<FocusTarget>,
+}
+
+/// Reads the focus. Never prompts.
+pub trait FocusProbe: Send {
+    /// The full check before a paste.
+    fn check(&self) -> FocusGuard;
+    /// Cheap re-check before each typing chunk and before the paste chord: the same target
+    /// as in `before`, and Secure Input still off.
+    fn unchanged(&self, before: &FocusGuard) -> bool;
 }
 
 pub trait Clock: Send {
@@ -133,22 +198,29 @@ pub trait Clock: Send {
 /// Polling step of the receipt wait.
 const STEP: Duration = Duration::from_millis(10);
 
-/// Pastes `text` into the focused app. Order: secure input or field → nothing touched; focus
-/// that never takes text → nothing touched; clipboard read would ask or snapshot over budget →
-/// typed; otherwise promise, chord, receipt wait, guarded restore.
+/// Graphemes typed between two focus checks (about 0.2 s of typing).
+pub const TYPING_CHUNK_GRAPHEMES: usize = 64;
+
+/// Pastes `text` into the focused app. Order: Secure Input, a password field or an unreadable
+/// field → nothing touched; focus that never takes text → nothing touched; clipboard read would
+/// ask, snapshot over budget, or the owner copied meanwhile → typed (refused if the text has
+/// control characters); otherwise promise, focus re-check, chord, receipt wait, guarded restore.
 pub fn paste_text(
     text: &str,
     opts: &PasteOpts,
     clip: &mut dyn Clipboard,
     keys: &mut dyn KeySender,
-    guard: &FocusGuard,
+    focus: &dyn FocusProbe,
     clock: &dyn Clock,
 ) -> PasteOutcome {
+    let guard = focus.check();
     if guard.secure_input {
         return PasteOutcome::CopiedOnly(CopyReason::SecureInput);
     }
-    if guard.secure_field {
-        return PasteOutcome::CopiedOnly(CopyReason::SecureField);
+    match guard.field {
+        FieldCheck::Secure => return PasteOutcome::CopiedOnly(CopyReason::SecureField),
+        FieldCheck::Unknown => return PasteOutcome::CopiedOnly(CopyReason::UnknownField),
+        FieldCheck::NotSecure => {}
     }
     if guard.takes_text == Some(false) {
         return PasteOutcome::CopiedOnly(CopyReason::NoFocusedField);
@@ -163,44 +235,61 @@ pub fn paste_text(
     } else {
         text
     };
-    let typed = |keys: &mut dyn KeySender| match keys.type_text(text) {
-        Ok(()) => PasteOutcome::Typed,
-        Err(e) => PasteOutcome::Failed(e),
-    };
+    let unchanged = || focus.unchanged(&guard);
     if clip.access() != ClipboardAccess::Allowed {
-        return typed(keys);
+        return type_text(text, keys, &unchanged);
     }
-    let Some(saved) = clip.snapshot(opts.snapshot_budget) else {
-        return typed(keys);
+    let Some((saved, seen)) = clip.snapshot(opts.snapshot_budget) else {
+        return type_text(text, keys, &unchanged);
     };
-    let outcome = promise_paste(text, opts, clip, keys, clock, saved);
+    let ours = match clip.publish_promise(text, seen) {
+        Ok(c) => c,
+        Err(PublishError::Moved) => return type_text(text, keys, &unchanged),
+        Err(PublishError::Failed(e)) => {
+            // The publish may have emptied the clipboard: put the owner's back.
+            clip.restore(saved, None);
+            return PasteOutcome::Failed(e);
+        }
+    };
+    let outcome = promise_paste(opts, clip, keys, clock, &unchanged, saved, ours);
     clip.finish();
     outcome
 }
 
+fn type_text(text: &str, keys: &mut dyn KeySender, unchanged: &dyn Fn() -> bool) -> PasteOutcome {
+    if text.chars().any(char::is_control) {
+        return PasteOutcome::CopiedOnly(CopyReason::NotTypable);
+    }
+    let graphemes: Vec<&str> = text.graphemes(true).collect();
+    for chunk in graphemes.chunks(TYPING_CHUNK_GRAPHEMES) {
+        if !unchanged() {
+            return PasteOutcome::CopiedOnly(CopyReason::FocusChanged);
+        }
+        if let Err(e) = keys.type_text(&chunk.concat()) {
+            return PasteOutcome::Failed(e);
+        }
+    }
+    PasteOutcome::Typed
+}
+
 fn promise_paste(
-    text: &str,
     opts: &PasteOpts,
     clip: &mut dyn Clipboard,
     keys: &mut dyn KeySender,
     clock: &dyn Clock,
+    unchanged: &dyn Fn() -> bool,
     saved: Snapshot,
+    ours: u64,
 ) -> PasteOutcome {
-    let ours = match clip.publish_promise(text) {
-        Ok(c) => c,
-        Err(e) => {
-            // The publish may have emptied the clipboard: put the owner's back.
-            clip.restore(saved);
-            return PasteOutcome::Failed(e);
-        }
-    };
     let still_ours = |clip: &dyn Clipboard| !clip.owner_lost() && clip.change_count() == ours;
     clock.sleep(opts.settle);
+    if !unchanged() {
+        clip.restore(saved, Some(ours));
+        return PasteOutcome::CopiedOnly(CopyReason::FocusChanged);
+    }
     let chord = clock.now();
     if let Err(e) = keys.send_paste() {
-        if still_ours(clip) {
-            clip.restore(saved);
-        }
+        clip.restore(saved, Some(ours));
         return PasteOutcome::Failed(e);
     }
     let mut first_read: Option<Instant> = None;
@@ -215,7 +304,7 @@ fn promise_paste(
         }
         let quiet = last.is_some_and(|r| now.duration_since(r) >= opts.quiet);
         if quiet || now.duration_since(chord) >= opts.max_wait {
-            clip.restore(saved);
+            clip.restore(saved, Some(ours));
             break;
         }
         clock.sleep(STEP);
@@ -231,7 +320,7 @@ fn promise_paste(
 struct Backends {
     clip: Box<dyn Clipboard>,
     keys: Box<dyn KeySender>,
-    focus: Box<dyn Fn() -> FocusGuard + Send>,
+    focus: Box<dyn FocusProbe>,
     clock: Box<dyn Clock>,
 }
 
@@ -245,7 +334,7 @@ impl PasteQueue {
     pub fn new(
         clip: Box<dyn Clipboard>,
         keys: Box<dyn KeySender>,
-        focus: Box<dyn Fn() -> FocusGuard + Send>,
+        focus: Box<dyn FocusProbe>,
         clock: Box<dyn Clock>,
     ) -> Self {
         Self {
@@ -259,14 +348,14 @@ impl PasteQueue {
     }
 
     /// The system clipboard and keyboard. macOS: posting needs Accessibility already granted
-    /// (refused without it, never a prompt). Linux: every paste fails (later step).
+    /// (refused without it, never a prompt). Linux: every paste is refused (later step).
     pub fn system() -> Self {
         #[cfg(target_os = "macos")]
         {
             Self::new(
                 Box::new(crate::macos::paste::MacClipboard::default()),
                 Box::new(crate::macos::paste::MacKeys),
-                Box::new(crate::macos::secure::focus_guard),
+                Box::new(crate::macos::secure::MacFocus),
                 Box::new(crate::macos::paste::SystemClock),
             )
         }
@@ -275,7 +364,7 @@ impl PasteQueue {
             Self::new(
                 Box::new(crate::windows::paste::WinClipboard::default()),
                 Box::new(crate::windows::paste::WinKeys),
-                Box::new(crate::windows::secure::focus_guard),
+                Box::new(crate::windows::secure::WinFocus),
                 Box::new(crate::windows::paste::SystemClock),
             )
         }
@@ -284,7 +373,7 @@ impl PasteQueue {
             Self::new(
                 Box::new(unsupported::NoClipboard),
                 Box::new(unsupported::NoKeys),
-                Box::new(FocusGuard::default),
+                Box::new(unsupported::NoFocus),
                 Box::new(unsupported::SystemClock),
             )
         }
@@ -299,20 +388,19 @@ impl PasteQueue {
             focus,
             clock,
         } = &mut *b;
-        let guard = focus();
         paste_text(
             &text,
             &opts,
             clip.as_mut(),
             keys.as_mut(),
-            &guard,
+            focus.as_ref(),
             clock.as_ref(),
         )
     }
 }
 
-/// Some process holds Secure Input (macOS), or the focused element is a password field
-/// (Windows, UI Automation). Never prompts.
+/// Some process holds Secure Input (macOS), or the focused element is (or may be) a password
+/// field (Windows, UI Automation; unreadable counts as yes). Never prompts.
 pub fn secure_input_active() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -320,7 +408,7 @@ pub fn secure_input_active() -> bool {
     }
     #[cfg(windows)]
     {
-        crate::windows::secure::focused_is_password()
+        crate::windows::secure::password_check() != FieldCheck::NotSecure
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
@@ -334,17 +422,18 @@ mod unsupported {
 
     pub struct NoClipboard;
     pub struct NoKeys;
+    pub struct NoFocus;
     pub struct SystemClock;
 
     impl Clipboard for NoClipboard {
         fn access(&self) -> ClipboardAccess {
             ClipboardAccess::Denied
         }
-        fn snapshot(&mut self, _: Budget) -> Option<Snapshot> {
+        fn snapshot(&mut self, _: Budget) -> Option<(Snapshot, u64)> {
             None
         }
-        fn publish_promise(&mut self, _: &str) -> Result<u64, String> {
-            Err("unsupported".into())
+        fn publish_promise(&mut self, _: &str, _: u64) -> Result<u64, PublishError> {
+            Err(PublishError::Failed("unsupported".into()))
         }
         fn last_read(&self) -> Option<Instant> {
             None
@@ -355,7 +444,7 @@ mod unsupported {
         fn owner_lost(&self) -> bool {
             true
         }
-        fn restore(&mut self, _: Snapshot) {}
+        fn restore(&mut self, _: Snapshot, _: Option<u64>) {}
         fn finish(&mut self) {}
     }
 
@@ -365,6 +454,15 @@ mod unsupported {
         }
         fn type_text(&mut self, _: &str) -> Result<(), String> {
             Err("unsupported".into())
+        }
+    }
+
+    impl FocusProbe for NoFocus {
+        fn check(&self) -> FocusGuard {
+            FocusGuard::default() // unknown field: nothing is pasted
+        }
+        fn unchanged(&self, _: &FocusGuard) -> bool {
+            false
         }
     }
 

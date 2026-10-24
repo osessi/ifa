@@ -214,3 +214,20 @@ fn reset_returns_to_idle() {
         Some(Action::Start { hands_free: false })
     );
 }
+
+#[test]
+fn shortcut_during_hands_free_keeps_listening() {
+    // ⌘C with right ⌘ while hands-free: the press was for the shortcut, not the end.
+    let (mut k, b) = machine();
+    k.on(KeyEv::Down, b);
+    k.on(KeyEv::Up, ms(b, 50));
+    k.on(KeyEv::Down, ms(b, 150));
+    k.on(KeyEv::Up, ms(b, 200));
+    assert_eq!(k.on(KeyEv::Down, ms(b, 3000)), None);
+    assert_eq!(k.on(KeyEv::OtherKey, ms(b, 3050)), None);
+    assert_eq!(k.on(KeyEv::Up, ms(b, 3100)), None);
+    assert!(k.is_active());
+    // A plain press and release still ends it.
+    k.on(KeyEv::Down, ms(b, 5000));
+    assert_eq!(k.on(KeyEv::Up, ms(b, 5080)), Some(Action::Stop));
+}

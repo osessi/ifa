@@ -12,14 +12,14 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 /// A phrase written another way: « cloud code » → « Claude Code ».
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Replacement {
     pub from: String,
     pub to: String,
 }
 
 /// Say the cue, get the whole text: « ma signature » → « Bonne journée,\nAwa ».
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snippet {
     pub cue: String,
     pub body: String,
@@ -45,7 +45,7 @@ pub struct AppStyle {
     pub style: Style,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TextRules {
     /// Personal dictionary: names and terms spelled exactly so.
@@ -56,6 +56,38 @@ pub struct TextRules {
     pub app_styles: Vec<AppStyle>,
     /// The style of apps that have none of their own.
     pub default_style: Style,
+}
+
+// Debug shows sizes only: the owner's words, names and snippet bodies never reach a log.
+impl std::fmt::Debug for Replacement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Replacement")
+            .field("from_chars", &self.from.chars().count())
+            .field("to_chars", &self.to.chars().count())
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for Snippet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snippet")
+            .field("cue_chars", &self.cue.chars().count())
+            .field("body_chars", &self.body.chars().count())
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for TextRules {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextRules")
+            .field("words", &self.words.len())
+            .field("replacements", &self.replacements.len())
+            .field("snippets", &self.snippets.len())
+            .field("remove_fillers", &self.remove_fillers)
+            .field("app_styles", &self.app_styles.len())
+            .field("default_style", &self.default_style)
+            .finish()
+    }
 }
 
 impl Default for TextRules {

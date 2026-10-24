@@ -16,10 +16,9 @@ use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass};
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting};
 use objc2_core_foundation::{kCFRunLoopDefaultMode, CFRunLoop};
 use objc2_foundation::{NSArray, NSData, NSObject, NSString};
-use unicode_segmentation::UnicodeSegmentation;
 
 use super::{is_main_thread, main_async, on_main};
-use crate::paste::{Budget, Clipboard, ClipboardAccess, Clock, KeySender, Snapshot};
+use crate::paste::{Budget, Clipboard, ClipboardAccess, Clock, KeySender, PublishError, Snapshot};
 
 /// Clipboard managers skip an item carrying these.
 const MARKERS: [&str; 3] = [
@@ -107,11 +106,13 @@ impl Clipboard for MacClipboard {
         .unwrap_or(ClipboardAccess::WouldAsk)
     }
 
-    fn snapshot(&mut self, budget: Budget) -> Option<Snapshot> {
+    fn snapshot(&mut self, budget: Budget) -> Option<(Snapshot, u64)> {
         on_main(move || {
             let start = Instant::now();
-            let Some(items) = general().pasteboardItems() else {
-                return Some(Snapshot::default());
+            let pb = general();
+            let count = u64::try_from(pb.changeCount()).ok()?;
+            let Some(items) = pb.pasteboardItems() else {
+                return Some((Snapshot::default(), count));
             };
             let mut total = 0usize;
             let mut out = Vec::new();
@@ -135,16 +136,20 @@ impl Clipboard for MacClipboard {
                     out.push(entry);
                 }
             }
-            Some(Snapshot { items: out })
+            Some((Snapshot { items: out }, count))
         })
         .flatten()
     }
 
-    fn publish_promise(&mut self, text: &str) -> Result<u64, String> {
+    fn publish_promise(&mut self, text: &str, seen: u64) -> Result<u64, PublishError> {
         let receipts = Arc::new(Receipts::default());
         self.receipts = receipts.clone();
         let text = text.to_string();
         let count = on_main(move || {
+            // The owner copied since the snapshot: publishing would overwrite that copy.
+            if u64::try_from(general().changeCount()).ok() != Some(seen) {
+                return None;
+            }
             let provider = PasteProvider::new(text, receipts);
             let mut types = vec![NSString::from_str("public.utf8-plain-text")];
             types.extend(MARKERS.iter().map(|m| NSString::from_str(m)));
@@ -153,13 +158,14 @@ impl Clipboard for MacClipboard {
             // alive in PROVIDER until `finish`.
             let count = unsafe { general().declareTypes_owner(&types, Some(&provider)) };
             PROVIDER.with(|p| *p.borrow_mut() = Some(provider));
-            count
+            Some(count)
         })
-        .ok_or("main thread did not answer")?;
+        .ok_or_else(|| PublishError::Failed("main thread did not answer".into()))?
+        .ok_or(PublishError::Moved)?;
         u64::try_from(count)
             .ok()
             .filter(|c| *c > 0)
-            .ok_or_else(|| "pasteboard refused the text".to_string())
+            .ok_or_else(|| PublishError::Failed("pasteboard refused the text".into()))
     }
 
     fn last_read(&self) -> Option<Instant> {
@@ -177,9 +183,13 @@ impl Clipboard for MacClipboard {
         self.receipts.lost.load(Ordering::SeqCst)
     }
 
-    fn restore(&mut self, s: Snapshot) {
+    fn restore(&mut self, s: Snapshot, ours: Option<u64>) {
         let _ = on_main(move || {
             let pb = general();
+            // Checked in the same main-thread step as the write: a copy by the owner wins.
+            if ours.is_some_and(|c| u64::try_from(pb.changeCount()).ok() != Some(c)) {
+                return;
+            }
             pb.clearContents();
             if s.items.is_empty() {
                 return;
@@ -234,23 +244,13 @@ impl KeySender for MacKeys {
     }
 
     fn type_text(&mut self, t: &str) -> Result<(), String> {
-        let mut rng = fastrand::Rng::new();
-        // `typing_plan` takes at most MAX_TYPED_CHARS at once: cut between graphemes.
-        let mut chunk = String::new();
-        let mut chars = 0;
-        for g in t.graphemes(true) {
-            let n = g.chars().count();
-            if chars + n > ifa_screen::MAX_TYPED_CHARS && !chunk.is_empty() {
-                let plan =
-                    ifa_screen::typing_plan(&chunk, PACE, &mut rng).map_err(|e| e.to_string())?;
-                post_all(&plan)?;
-                chunk.clear();
-                chars = 0;
-            }
-            chunk.push_str(g);
-            chars += n;
+        // `typing_plan` would press Return for a line break: never here (the caller refuses
+        // such text; this is the second lock).
+        if t.chars().any(char::is_control) {
+            return Err("control character in typed text".into());
         }
-        let plan = ifa_screen::typing_plan(&chunk, PACE, &mut rng).map_err(|e| e.to_string())?;
+        let plan = ifa_screen::typing_plan(t, PACE, &mut fastrand::Rng::new())
+            .map_err(|e| e.to_string())?;
         post_all(&plan)
     }
 }

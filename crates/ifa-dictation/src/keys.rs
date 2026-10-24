@@ -154,8 +154,13 @@ impl KeyMachine {
                     self.phase = Phase::Idle;
                     Some(Action::Cancel)
                 }
+                // The press was for a shortcut (⌘C), not the end: keep listening.
+                Phase::HandsFreeEnding => {
+                    self.phase = Phase::HandsFree;
+                    None
+                }
                 // Typing while hands-free is fine.
-                Phase::Idle | Phase::HandsFree | Phase::HandsFreeEnding => None,
+                Phase::Idle | Phase::HandsFree => None,
             },
             KeyEv::Esc => match self.phase {
                 Phase::Holding | Phase::HandsFree | Phase::HandsFreeEnding => {
@@ -266,7 +271,7 @@ pub struct KeyListener {
 }
 
 /// Listens to `key` system-wide (watch only: no key is ever swallowed) and sends each event
-/// with its time to `tx`. macOS needs Accessibility already granted (never prompts); Windows
+/// with its time to `tx` (dropped, never blocking, when a bounded `tx` is full). macOS needs Accessibility already granted (never prompts); Windows
 /// needs nothing. Ifa's own synthetic events are ignored. One listener at a time: drop the old
 /// one before listening to a new key.
 pub fn listen(

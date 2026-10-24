@@ -112,14 +112,14 @@ pub(crate) fn listen(key: DictKey, tx: Sender<(KeyEv, Instant)>) -> Result<Liste
         let global = RcBlock::new(move |e: NonNull<NSEvent>| {
             // SAFETY: AppKit hands a valid event for the duration of the call.
             if let Some(ev) = classify(unsafe { e.as_ref() }, keycode, flag) {
-                let _ = global_tx.send((ev, Instant::now()));
+                let _ = global_tx.try_send((ev, Instant::now()));
             }
         });
         // Ifa's own windows: the event is returned unchanged.
         let local = RcBlock::new(move |e: NonNull<NSEvent>| -> *mut NSEvent {
             // SAFETY: as above.
             if let Some(ev) = classify(unsafe { e.as_ref() }, keycode, flag) {
-                let _ = tx.send((ev, Instant::now()));
+                let _ = tx.try_send((ev, Instant::now())); // never block the main thread
             }
             e.as_ptr()
         });

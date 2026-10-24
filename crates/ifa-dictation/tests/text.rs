@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ifa_dictation::text::{
     apply, apply_dictionary, apply_self_corrections, collapse_stutters, remove_fillers, AppStyle,
@@ -294,8 +294,8 @@ fn private_use_marks_in_input_are_dropped() {
     assert_eq!(apply("a\u{E000}b", "fr", &r, Style::Natural), "Ab");
 }
 
-#[test]
-fn bounded_input() {
+/// 20 000 characters of dictation with every rule in play.
+fn bounded_fixture() -> (TextRules, String, usize) {
     let mut r = rules();
     r.words = words(&["Kpodo", "Ouidah", "Agbodjan", "ChargeBee"]);
     r.replacements = vec![Replacement {
@@ -313,10 +313,70 @@ fn bounded_input() {
         .chars()
         .take(20_000)
         .collect();
-    let started = Instant::now();
+    (r, input, body.chars().count())
+}
+
+/// Best of three runs, after a warm-up that compiles the regexes.
+fn best_time(r: &TextRules, s: &str) -> Duration {
+    (0..3)
+        .map(|_| {
+            let t = Instant::now();
+            let _ = apply(s, "fr", r, Style::Natural);
+            t.elapsed()
+        })
+        .min()
+        .unwrap()
+}
+
+#[test]
+fn bounded_input() {
+    let (r, input, body_chars) = bounded_fixture();
+    let warm: String = input.chars().take(200).collect();
+    let _ = apply(&warm, "fr", &r, Style::Natural);
+    let small: String = input.chars().take(2_000).collect();
+    let (t_small, t_big) = (best_time(&r, &small), best_time(&r, &input));
+    // Generous under load; the ratio is what catches a superlinear blow-up.
+    assert!(t_big < Duration::from_millis(500), "took {t_big:?}");
+    assert!(
+        t_big.as_secs_f64() <= 25.0 * t_small.as_secs_f64().max(1e-4),
+        "superlinear: {t_small:?} -> {t_big:?}"
+    );
     let out = apply(&input, "fr", &r, Style::Natural);
-    let took = started.elapsed();
-    assert!(took.as_millis() < 50, "took {took:?}");
     let expansions = input.matches("ma signature").count();
-    assert!(out.chars().count() <= input.chars().count() + expansions * body.chars().count());
+    assert!(out.chars().count() <= input.chars().count() + expansions * body_chars);
+}
+
+/// The plan's hard number, on an idle machine:
+/// `cargo test -p ifa-dictation --release --test text -- --ignored`.
+#[test]
+#[ignore = "timing check: release build on an idle machine"]
+fn bounded_input_release_budget() {
+    let (r, input, _) = bounded_fixture();
+    let warm: String = input.chars().take(200).collect();
+    let _ = apply(&warm, "fr", &r, Style::Natural);
+    let t = best_time(&r, &input);
+    assert!(t < Duration::from_millis(50), "took {t:?}");
+}
+
+#[test]
+fn debug_never_shows_contents() {
+    let mut r = rules();
+    r.words = words(&["Kpodo"]);
+    r.replacements = vec![Replacement {
+        from: "ouida".into(),
+        to: "Ouidah".into(),
+    }];
+    r.snippets = vec![Snippet {
+        cue: "ma signature".into(),
+        body: "Bonne journée, Awa".into(),
+    }];
+    for shown in [
+        format!("{r:?}"),
+        format!("{:?}", r.snippets[0]),
+        format!("{:?}", r.replacements[0]),
+    ] {
+        for secret in ["Kpodo", "ouida", "Ouidah", "signature", "Awa"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+    }
 }

@@ -107,7 +107,7 @@ export function sensitiveLogCalls(src: string): string[] {
 }
 
 // Types holding owner text: their Debug must be hand-written (counts only), never derived.
-const SENSITIVE_TYPES = ['TextRules', 'Snippet', 'Replacement'];
+const SENSITIVE_TYPES = ['TextRules', 'Snippet', 'Replacement', 'Snapshot'];
 export function derivedDebugOfSensitiveTypes(src: string): string[] {
   const derive = new RegExp(
     String.raw`#\[derive\([^)]*\bDebug\b[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*pub\s+(?:struct|enum)\s+(${SENSITIVE_TYPES.join('|')})\b`,
