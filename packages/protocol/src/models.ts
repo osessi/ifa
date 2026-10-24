@@ -162,3 +162,63 @@ export const voicePackDownloadResultSchema = z.union([
   z.object({ error: z.enum(['disk_full', 'busy']) }),
 ]);
 export type VoicePackDownloadResult = z.infer<typeof voicePackDownloadResultSchema>;
+
+/** Uses a transcription model can be chosen for (« Ifa » commands stay on whisper). */
+export const STT_USES = ['dictation', 'meetings'] as const;
+export const sttUseSchema = z.enum(STT_USES);
+export type SttUse = z.infer<typeof sttUseSchema>;
+
+/** Download id of a transcription library model on `models.local.progress`: `stt:<model id>`. */
+export const sttDownloadId = (id: string): string => `stt:${id}`;
+
+/** One model of the transcription library (`models.stt.list`), for this machine. */
+export const sttModelEntrySchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  engine: z.enum(['sherpa', 'whisper']),
+  /** ISO 639-1 codes (and `yue`, `haw`…) the model transcribes. */
+  languages: z.array(z.string()),
+  /** Text while the person speaks. */
+  streaming: z.boolean(),
+  licence: z.string(),
+  /** `personal`: the weights' licence is not cleared for a product; hidden unless asked for, downloaded only after the owner's acknowledgement. */
+  use: z.enum(['product', 'personal']),
+  params: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  /** Bytes still to download. */
+  missingBytes: z.number().int().nonnegative(),
+  /** Peak memory while transcribing (measured), MB. */
+  ramMb: z.number().nullable(),
+  /** FLEURS word error rate, %. */
+  werFr: z.number().nullable(),
+  werEn: z.number().nullable(),
+  /** Times faster than real time on this kind of machine; `measured` false: a reference CPU's figure. */
+  speed: z.object({ x: z.number().nullable(), measured: z.boolean() }),
+  uses: z.array(sttUseSchema),
+  /** Its engine runs on this platform. */
+  available: z.boolean(),
+  /** Fits in this machine's memory. */
+  fits: z.boolean(),
+  /** Streaming and fast enough here for live text. */
+  live: z.boolean(),
+  /** Uses this model is the recommendation for on this machine. */
+  recommended: z.array(sttUseSchema),
+  installed: z.boolean(),
+  /** Holds the « Ifa » commands' whisper: never deleted from here. */
+  commands: z.boolean(),
+  download: localDownloadProgressSchema.nullable(),
+});
+export type SttModelEntry = z.infer<typeof sttModelEntrySchema>;
+
+export const sttLibrarySchema = z.object({
+  models: z.array(sttModelEntrySchema),
+  /** Model serving each use: the owner's installed choice, else the recommendation. */
+  chosen: z.object({ dictation: z.string(), meetings: z.string() }),
+  freeBytes: z.number().nullable(),
+});
+export type SttLibrary = z.infer<typeof sttLibrarySchema>;
+
+/** Code JSON-RPC des refus de la bibliothèque de transcription : le message est le code. */
+export const STT_ERROR_CODE = -32041;
+export const sttErrorSchema = z.enum(['unknown_model', 'unavailable', 'personal_use', 'not_installed', 'wrong_use', 'commands', 'busy', 'disk_full']);
+export type SttError = z.infer<typeof sttErrorSchema>;

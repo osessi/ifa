@@ -23,6 +23,7 @@ const tt = fr.triggers.taps;
 const te = fr.triggers.events;
 const ta = p.tasks;
 const mo = fr.modules;
+const st = fr.transcription;
 
 /** Every setting the window shows, in sidebar order, each with its rendered anchor. */
 export const SETTINGS_INDEX: readonly SettingEntry[] = [
@@ -54,8 +55,14 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { id: 'voice.pack', section: 'voice', label: v.pack.title, keywords: ['micro', 'microphone', 'écoute', 'télécharger', 'modèle vocal', 'Whisper'] },
   { id: 'voice.earcons', section: 'voice', label: sv.earcons, hint: sv.earconsHint, keywords: ['son', 'bip', 'signal', 'silence'] },
 
+  { id: 'transcription.dictation', section: 'transcription', label: st.dictation, hint: st.dictationHint, keywords: ['dicter', 'dictée', 'modèle', 'Parakeet', 'Whisper', 'reconnaissance vocale'] },
+  { id: 'transcription.meetings', section: 'transcription', label: st.meetings, hint: st.meetingsHint, keywords: ['réunion', 'enregistrement', 'compte rendu', 'modèle', 'locuteurs'] },
+  { id: 'transcription.library', section: 'transcription', label: st.library, hint: st.libraryHint, keywords: ['télécharger', 'modèle', 'Parakeet', 'Canary', 'Nemotron', 'Whisper', 'Moonshine', 'Cohere', 'SenseVoice', 'hors ligne', 'texte en direct'] },
+  { id: 'transcription.personal', section: 'transcription', label: st.showPersonal, hint: st.showPersonalHint, keywords: ['licence', 'usage personnel'] },
+
   { id: 'triggers.text_shortcut', section: 'triggers', label: p.shortcut.title, hint: p.shortcut.hint, keywords: ['clavier', 'touche', 'saisie', 'écrire'] },
   { id: 'triggers.push_to_talk', section: 'triggers', label: v.shortcut, hint: tr.pushToTalkHint, keywords: ['micro', 'microphone', 'écoute', 'touche', 'clavier', 'parler'] },
+  { id: 'triggers.zone_shortcut', section: 'triggers', label: fr.zone.shortcut.label, hint: fr.zone.shortcut.hint, keywords: ['capture', 'capture d’écran', 'zone', 'annoter', 'flèche', 'coller', 'image'] },
   { id: 'triggers.hotkeys', section: 'triggers', label: tk.add, hint: tk.hint, keywords: ['raccourci', 'clavier', 'touche', 'action', 'combinaison'] },
   { id: 'triggers.taps', section: 'triggers', label: tt.title, hint: tt.needsMic, keywords: ['tapoter', 'toquer', 'coups', 'geste', 'bureau', 'micro'] },
   { id: 'triggers.taps_sensitivity', section: 'triggers', label: tt.sensitivity, keywords: ['tapotement', 'coups', 'fort', 'faible'] },

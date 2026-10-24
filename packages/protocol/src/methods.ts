@@ -9,6 +9,8 @@ import {
   localDownloadProgressSchema,
   localLibraryEntrySchema,
   tierIdSchema,
+  sttLibrarySchema,
+  sttUseSchema,
   voicePackDownloadResultSchema,
   voicePackStatusSchema,
 } from './models.js';
@@ -189,6 +191,29 @@ export const methods = {
   'models.voice_pack.cancel': {
     params: noParams,
     result: z.object({ ok: z.boolean() }),
+  },
+  // Transcription library (dictation, meetings): pinned models downloaded on the owner's click;
+  // progress on `models.local.progress` with id `stt:<id>`; refusals: STT_ERROR_CODE, message = code.
+  'models.stt.list': {
+    params: noParams,
+    result: sttLibrarySchema,
+  },
+  'models.stt.download': {
+    // `acceptPersonal`: the owner acknowledged a personal-use licence (required for those models).
+    params: z.object({ id: z.string().min(1).max(100), acceptPersonal: z.boolean().optional() }).strict(),
+    result: z.object({ started: z.literal(true) }),
+  },
+  'models.stt.cancel': {
+    params: z.object({ id: z.string().min(1).max(100) }).strict(),
+    result: z.object({ ok: z.boolean() }),
+  },
+  'models.stt.delete': {
+    params: z.object({ id: z.string().min(1).max(100) }).strict(),
+    result: z.object({ ok: z.boolean() }),
+  },
+  'models.stt.choose': {
+    params: z.object({ use: sttUseSchema, id: z.string().min(1).max(100) }).strict(),
+    result: z.object({ ok: z.literal(true) }),
   },
   'usage.summary': {
     params: z.object({ days: z.number().int().min(1).max(90) }),

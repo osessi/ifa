@@ -8,6 +8,7 @@ mod earcon;
 pub mod engine;
 mod error;
 mod gate;
+pub mod library;
 mod models;
 mod onnx;
 mod resample;
@@ -35,6 +36,9 @@ pub use engine::{
 pub use error::VoiceError;
 pub use gate::EnergyGate;
 pub use ifa_taps::RawRing;
+pub use library::{
+    stt_model, stt_models, timed_transcriber, Streaming, StreamingSession, SttKind, SttModel,
+};
 pub use models::{
     pinned_sha256, sha256_file, verified_whispers, verify_pinned, verify_pinned_file,
     verify_sha256, ModelPaths, WakeModel, WhisperSize,

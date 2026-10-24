@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { ErrorCode, LOCAL_MODEL_ERROR_CODE, PRESET_IDS, UNMUTABLE_CATEGORIES, type HardwareInfo } from '@ifa/protocol';
+import { ErrorCode, LOCAL_MODEL_ERROR_CODE, PRESET_IDS, STT_ERROR_CODE, UNMUTABLE_CATEGORIES, type HardwareInfo } from '@ifa/protocol';
 import { RpcError, type RpcServer } from './rpc/server.js';
 import { WrongKeyError, openDatabase, type Db } from './db/open.js';
 import { getSetting, setSetting } from './settings/store.js';
@@ -9,6 +9,7 @@ import { appendAudit, verifyAudit } from './audit/log.js';
 import { listAudit } from './audit/list.js';
 import { LocalModelStore, LocalStoreError, type LocalStoreDeps } from './models/local/download.js';
 import { VoicePack } from './models/voicePack.js';
+import { STT_CHOICE_KEYS, SttLibraryError, SttLibraryStore } from './models/sttLibrary.js';
 import { readLocalPrefs, selectTier } from './models/local/tiers.js';
 import { settingsFromDb } from './tools/registry.js';
 import { AgentClosedError, AgentService, type AgentServiceOptions } from './agent/service.js';
@@ -45,6 +46,8 @@ export interface BrainContext {
   localModels: LocalModelStore | null;
   /** Voice pack (files in `modelsDir`, the core's voice models folder), created on first use. */
   voicePack: VoicePack | null;
+  /** Transcription model library (files in `modelsDir`), created on first use. */
+  sttLibrary: SttLibraryStore | null;
   /** Service de l'agent, créé par `brain.init`. */
   agent: AgentService | null;
   /** Reminders, tasks, notices and the panel, created by `brain.init`. */
@@ -88,6 +91,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     hardware: null,
     localModels: null,
     voicePack: null,
+    sttLibrary: null,
     agent: null,
     daily: null,
     memory: null,
@@ -351,6 +355,41 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.register('models.voice_pack.status', async () => voicePack().status(profile()));
   server.register('models.voice_pack.download', async () => voicePack().download(profile()));
   server.register('models.voice_pack.cancel', async () => ({ ok: voicePack().cancel() }));
+
+  // Transcription library: models for dictation and meetings, downloaded only on the owner's click.
+  const sttLibrary = (): SttLibraryStore => {
+    if (!ctx.modelsDir) throw new RpcError(ErrorCode.Internal, 'dossier des modèles inconnu');
+    ctx.sttLibrary ??= new SttLibraryStore(ctx.modelsDir, {
+      ...deps,
+      onProgress: (progress) => server.notify('models.local.progress', progress),
+    });
+    return ctx.sttLibrary;
+  };
+  const sttRefusal = async <T>(run: () => Promise<T>): Promise<T> => {
+    try {
+      return await run();
+    } catch (e) {
+      if (e instanceof SttLibraryError) throw new RpcError(STT_ERROR_CODE, e.code);
+      throw e;
+    }
+  };
+  server.register('models.stt.list', async () => sttLibrary().list(await hardwareInfo(), settingsFromDb(db()), profile()));
+  server.register('models.stt.download', async ({ id, acceptPersonal }) => sttRefusal(async () => sttLibrary().download(id, await hardwareInfo(), acceptPersonal === true)));
+  server.register('models.stt.cancel', async ({ id }) => ({ ok: sttLibrary().cancel(id) }));
+  server.register('models.stt.delete', async ({ id }) =>
+    sttRefusal(async () => {
+      const ok = await sttLibrary().delete(id, profile());
+      for (const key of Object.values(STT_CHOICE_KEYS)) if (getSetting(db(), key) === id) setSetting(db(), key, null);
+      return { ok };
+    }),
+  );
+  server.register('models.stt.choose', async ({ use, id }) =>
+    sttRefusal(async () => {
+      sttLibrary().validateChoice(use, id, await hardwareInfo());
+      setSetting(db(), STT_CHOICE_KEYS[use], id);
+      return { ok: true as const };
+    }),
+  );
 
   // Agent : `agent.ask` rend la main tout de suite, le tour tourne hors de la file RPC.
   server.register('agent.ask', async (params) => {

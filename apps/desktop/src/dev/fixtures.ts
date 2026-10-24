@@ -33,6 +33,41 @@ const libEntry = {
 };
 
 // Fake core: valid fixture states; no window, no network, no macOS prompt.
+const sttModel = (id: string, label: string, over: Record<string, unknown>) => ({
+  id,
+  label,
+  engine: 'sherpa',
+  languages: ['fr', 'en', 'de', 'es'],
+  streaming: false,
+  licence: 'CC-BY-4.0',
+  use: 'product',
+  params: '600M',
+  sizeBytes: 6.7e8,
+  missingBytes: 0,
+  ramMb: 1300,
+  werFr: 5.3,
+  werEn: 4.8,
+  speed: { x: 10.6, measured: true },
+  uses: ['dictation', 'meetings'],
+  available: true,
+  fits: true,
+  live: false,
+  recommended: [],
+  installed: false,
+  commands: false,
+  download: null,
+  ...over,
+});
+/** The transcription library on an Intel Mac: recommended and installed, live, downloading, personal use, the commands' whisper. */
+const sttModels = [
+  sttModel('parakeet_tdt_v3', 'NVIDIA Parakeet TDT 0.6B v3', { recommended: ['dictation', 'meetings'], installed: true }),
+  sttModel('nemotron_3_5_streaming', 'NVIDIA Nemotron 3.5 ASR Streaming 0.6B', { streaming: true, live: true, licence: 'OpenMDW-1.1', werFr: 10.8, speed: { x: 2.2, measured: true }, missingBytes: 6.8e8 }),
+  sttModel('canary_180m_flash', 'NVIDIA Canary 180M Flash', { sizeBytes: 2.1e8, ramMb: 620, werFr: 8.5, speed: { x: 5.5, measured: true }, missingBytes: 1.2e8, download: { id: 'stt:canary_180m_flash', state: 'downloading', receivedBytes: 9e7, totalBytes: 2.1e8 } }),
+  sttModel('cohere_transcribe', 'Cohere Transcribe', { licence: 'Apache-2.0', sizeBytes: 2.9e9, missingBytes: 2.9e9, ramMb: 3600, fits: false, werFr: 5.2, speed: { x: 1.3, measured: true } }),
+  sttModel('sense_voice_small', 'SenseVoice Small', { use: 'personal', licence: 'FunASR-Model-License-1.1', languages: ['zh', 'en', 'ja', 'ko', 'yue'], werFr: null, missingBytes: 2.4e8 }),
+  sttModel('whisper_small', 'Whisper small', { engine: 'whisper', licence: 'MIT', installed: true, commands: true, werFr: 13.3, speed: { x: 1.4, measured: true } }),
+];
+
 export const answers: Record<string, unknown> = {
   setup_state: { step: 'welcome', completed: false },
   voice_status: { state: 'idle', enrolled: true, mic: 'authorized', enrolling: false },
@@ -57,6 +92,7 @@ export const answers: Record<string, unknown> = {
   custom_providers_get: [],
   usage_summary: { rows: [] },
   models_local_library: { tier: 'cpu', detectedTier: 'cpu', freeBytes: 41e9, dir: '', models: [libEntry] },
+  stt_list: { models: sttModels, chosen: { dictation: 'parakeet_tdt_v3', meetings: 'parakeet_tdt_v3' }, freeBytes: 41e9 },
   memory_stats: {
     episodes: 1, facts: 1, entities: 1, summaries: 1, pendingExtraction: 0, waitingLocal: 0, dbBytes: 1e6, storageHistory: [],
     embeddingState: 'ready', embeddingMode: 'hybrid', pressure: null,

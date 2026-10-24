@@ -265,6 +265,73 @@ pub async fn voice_pack_cancel(
     ))
 }
 
+/// Transcription library (dictation, meetings models): list, download on the owner's click,
+/// cancel, delete, choice per use. Only from the settings.
+#[tauri::command]
+pub async fn stt_list(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+) -> Result<Value, String> {
+    check_window(window.label(), &[SETTINGS_LABEL])?;
+    call(&supervisor, "models.stt.list", json!({})).await
+}
+
+#[tauri::command]
+pub async fn stt_download(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+    id: String,
+    accept_personal: Option<bool>,
+) -> Result<Value, String> {
+    check_window(window.label(), &[SETTINGS_LABEL])?;
+    let mut params = json!({ "id": id });
+    if accept_personal == Some(true) {
+        params["acceptPersonal"] = json!(true);
+    }
+    call(&supervisor, "models.stt.download", params).await
+}
+
+#[tauri::command]
+pub async fn stt_cancel(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+    id: String,
+) -> Result<bool, String> {
+    check_window(window.label(), &[SETTINGS_LABEL])?;
+    Ok(ok_flag(
+        &call(&supervisor, "models.stt.cancel", json!({ "id": id })).await?,
+    ))
+}
+
+#[tauri::command]
+pub async fn stt_delete(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+    id: String,
+) -> Result<bool, String> {
+    check_window(window.label(), &[SETTINGS_LABEL])?;
+    Ok(ok_flag(
+        &call(&supervisor, "models.stt.delete", json!({ "id": id })).await?,
+    ))
+}
+
+#[tauri::command]
+pub async fn stt_choose(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+    usage: String,
+    id: String,
+) -> Result<(), String> {
+    check_window(window.label(), &[SETTINGS_LABEL])?;
+    call(
+        &supervisor,
+        "models.stt.choose",
+        json!({ "use": usage, "id": id }),
+    )
+    .await
+    .map(|_| ())
+}
+
 // --- Fenêtres ----------------------------------------------------------------------------
 
 /// Ouvre la saisie près de l'orbe, focalisée ; la referme si elle est déjà visible.
@@ -367,10 +434,11 @@ pub fn open_settings(app: &AppHandle) -> Result<(), String> {
 }
 
 /// Settings sections, mirroring `SectionId` (`apps/desktop/src/settings/sections.ts`).
-pub const SETTINGS_SECTIONS: [&str; 11] = [
+pub const SETTINGS_SECTIONS: [&str; 12] = [
     "general",
     "models",
     "voice",
+    "transcription",
     "triggers",
     "daily",
     "notifications",
@@ -687,7 +755,7 @@ mod tests {
         assert!(goto(None, Some(&format!("models.{}", "a".repeat(40))))
             .anchor
             .is_some());
-        assert_eq!(SETTINGS_SECTIONS.len(), 11);
+        assert_eq!(SETTINGS_SECTIONS.len(), 12);
         for label in ["orb", "panel", "memory", "setup", "bubble"] {
             assert!(check_window(label, &SETTINGS_OPENERS).is_ok(), "{label}");
         }

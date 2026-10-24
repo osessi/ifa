@@ -47,6 +47,7 @@ Copyleft or non-commercial code (for example VoiceInk, GPL-3.0) is never read in
 | `crates/ifa-voice/src/asr.rs` (`split_for_model`: cut at the quietest 100 ms of the last 8 s) | Coucou `windows/src-tauri/src/speech/audio.rs` (`split_for_model`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
 | `crates/ifa-voice/src/asr.rs` (`words_from_tokens`; Parakeet recognizer and diarizer configuration, model file URLs) | Coucou `windows/src-tauri/src/speech/mod.rs` (`words_from_tokens`, `recognizer`, `diarize`, `PARAKEET`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
 | `crates/ifa-voice/src/asr.rs` (unit test `tokens_make_words_with_their_times`), `crates/ifa-voice/tests/asr.rs` (pause-cut case) | Coucou `windows/src-tauri/src/speech/mod.rs` and `speech/audio.rs` tests | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `scripts/stt-models.json` (per-language FLEURS error rates `werFr`/`werEn`, reference CPU speeds `speedReference`, language lists; the fields streaming / timestamps / languages per model), `apps/brain/src/models/sttLibrary.ts` (which model families to offer) | Handy `src-tauri/src/catalog/catalog.json`, `src-tauri/src/managers/model.rs` (`ModelInfo`) | `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2025 CJ Pais |
 
 ## Licences
 
@@ -100,3 +101,40 @@ Downloaded or linked, not ported code; pinned in `scripts/models.json` and credi
   (MIT, Copyright (c) Microsoft Corporation, with its own third-party notices as for the 1.23.2
   library Ifa already ships), kaldi-native-fbank and kaldi-decoder (Apache-2.0), OpenFst-derived
   code (Apache-2.0), sentencepiece (Apache-2.0), utf8proc (MIT) and kissfft (BSD-3-Clause).
+
+### Transcription library (A4b)
+
+Offered in « Réglages › Transcription », downloaded only on the owner's click from the pinned
+revisions in `scripts/models.json` (each entry's `note` carries the attribution below); Ifa uses
+the files unchanged. ONNX exports and int8 quantisation are by the sherpa-onnx project
+(https://huggingface.co/csukuangfj, https://huggingface.co/csukuangfj2), the whisper.cpp
+conversions by the whisper.cpp project (https://huggingface.co/ggerganov/whisper.cpp).
+
+- **NVIDIA Parakeet TDT 0.6B v2** and **NVIDIA Canary 180M Flash**: © NVIDIA, CC-BY-4.0
+  (https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2, https://huggingface.co/nvidia/canary-180m-flash).
+- **NVIDIA Nemotron 3.5 ASR Streaming 0.6B**: © NVIDIA Corporation, OpenMDW License 1.1
+  (https://openmdw.ai/license/1-1/; https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b).
+  Ifa does not redistribute the weights; a copy of the licence goes with any bundle that would.
+- **NVIDIA Nemotron Speech Streaming EN 0.6B**: Licensed by NVIDIA Corporation under the NVIDIA Open
+  Model License (https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/;
+  https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b). Commercial use allowed; the
+  model's guardrails are not altered.
+- **Cohere Transcribe 03-2026**: Apache-2.0, Cohere (https://huggingface.co/CohereLabs/cohere-transcribe-03-2026).
+- **Moonshine Tiny and Base (English)**: MIT, Copyright (c) 2025 Useful Sensors, Inc. (dba Moonshine
+  AI). Only the English models are MIT; the other languages' models are under the non-commercial
+  Moonshine Community License and are not offered.
+- **SenseVoice Small**: Alibaba Group, FunASR Model Open Source License 1.1
+  (https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE). Attribution required; the licence
+  presents the model as « for reference and learning », can be revised unilaterally and ends on
+  disparagement, so Ifa offers it only as « usage personnel » (hidden by default, downloaded after
+  the owner's explicit click). No French.
+- **Whisper tiny, base, small, medium, large-v3, large-v3-turbo**: MIT, OpenAI (ggml files from
+  whisper.cpp at revision `5359861c739e955e79d9a303bcbc70fb988958b1`).
+- **Whisper large-v3 French distil (16 decoder layers)**: MIT, by Bofeng Huang
+  (https://huggingface.co/bofenghuang/whisper-large-v3-french-distil-dec16), ggml q5_0 by the author.
+
+Considered and left out: Canary 1B v2 and 1B Flash (CC-BY-4.0, but no sherpa-onnx export from the
+project itself, only unreviewed third-party ones), Canary 1B (CC-BY-NC-4.0), Qwen3-ASR (Apache-2.0,
+tokenizer folder layout; weaker in French than Parakeet), Kyutai STT (CC-BY-4.0, needs a third
+runtime), Voxtral Mini 3B / 4B Realtime (Apache-2.0, 4–5 GB, no runtime in Ifa), non-English
+Moonshine (non-commercial).

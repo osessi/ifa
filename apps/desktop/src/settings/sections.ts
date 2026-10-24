@@ -5,6 +5,7 @@ export type SectionId =
   | 'general'
   | 'models'
   | 'voice'
+  | 'transcription'
   | 'triggers'
   | 'daily'
   | 'notifications'
@@ -21,6 +22,7 @@ export const SECTIONS: readonly { id: SectionId; group: SectionGroup; icon: Icon
   { id: 'general', group: 'ifa', icon: 'settings' },
   { id: 'models', group: 'ifa', icon: 'cpu' },
   { id: 'voice', group: 'ifa', icon: 'mic' },
+  { id: 'transcription', group: 'ifa', icon: 'audio-lines' },
   { id: 'triggers', group: 'ifa', icon: 'zap' },
   { id: 'daily', group: 'everyday', icon: 'sun' },
   { id: 'notifications', group: 'everyday', icon: 'bell' },

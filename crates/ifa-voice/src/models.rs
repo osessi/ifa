@@ -99,7 +99,7 @@ impl WakeModel {
 }
 
 /// `scripts/models.json`, built into the runtime: the SHA-256 pins of the downloaded models.
-const MODELS_JSON: &str = include_str!("../../../scripts/models.json");
+pub(crate) const MODELS_JSON: &str = include_str!("../../../scripts/models.json");
 
 fn pins() -> &'static [(String, String)] {
     static PINS: OnceLock<Vec<(String, String)>> = OnceLock::new();

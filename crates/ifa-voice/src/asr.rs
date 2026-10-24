@@ -140,7 +140,7 @@ pub fn transcribe_chunks(
 /// A word ends where the next one starts, or shortly after its last token for the last word,
 /// never past `length` seconds.
 #[cfg_attr(not(any(target_os = "macos", ifa_sherpa)), allow(dead_code))]
-fn words_from_tokens(
+pub(crate) fn words_from_tokens(
     text: &str,
     tokens: &[String],
     timestamps: &[f32],
@@ -295,10 +295,10 @@ impl Diarizer {
 /// Files already checked against their pins, by (size, modification time): a reload after idle
 /// does not hash 650 MB again, a replaced file is checked again.
 #[derive(Default)]
-struct Checked(Vec<(PathBuf, u64, SystemTime)>);
+pub(crate) struct Checked(Vec<(PathBuf, u64, SystemTime)>);
 
 impl Checked {
-    fn verify(&mut self, files: &[PathBuf]) -> Result<(), VoiceError> {
+    pub(crate) fn verify(&mut self, files: &[PathBuf]) -> Result<(), VoiceError> {
         let stamp = |p: &Path| {
             let m = std::fs::metadata(p).ok()?;
             Some((p.to_path_buf(), m.len(), m.modified().ok()?))

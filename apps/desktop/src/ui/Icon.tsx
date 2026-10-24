@@ -1,4 +1,5 @@
 import {
+  AudioLines,
   Ban,
   Bell,
   Brain,
@@ -65,6 +66,7 @@ const ICONS = {
   file: File,
   phone: Phone,
   'phone-off': PhoneOff,
+  'audio-lines': AudioLines,
 } satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof ICONS;

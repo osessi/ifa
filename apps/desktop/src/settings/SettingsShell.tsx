@@ -15,6 +15,7 @@ import { Notifications } from './sections/Notifications';
 import { Privacy } from './sections/Privacy';
 import { Screen } from './sections/Screen';
 import { Triggers } from './sections/Triggers';
+import { Transcription } from './sections/Transcription';
 import { Voice } from './sections/Voice';
 import { gotoTarget, SECTIONS, type SectionId } from './sections';
 import { PANEL_ID, Sidebar } from './Sidebar';
@@ -29,6 +30,7 @@ const CONTENT: Record<SectionId, ComponentType> = {
   general: General,
   models: Models,
   voice: Voice,
+  transcription: Transcription,
   triggers: Triggers,
   daily: Daily,
   notifications: Notifications,

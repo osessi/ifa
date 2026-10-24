@@ -64,6 +64,7 @@
         "general": "Général",
         "models": "Modèles",
         "voice": "Voix",
+        "transcription": "Transcription",
         "triggers": "Déclencheurs",
         "daily": "Quotidien",
         "notifications": "Notifications",
@@ -1900,5 +1901,71 @@
     "from": "Depuis la version {version}",
     "empty": "Ifa a été mis à jour. Rien de nouveau à vous montrer cette fois.",
     "continue": "Continuer"
+  },
+  "transcription": {
+    "uses": "Utilisation",
+    "dictation": "Dictée",
+    "dictationHint": "Le texte que vous dictez avec la touche de dictée.",
+    "meetings": "Réunions",
+    "meetingsHint": "Les réunions enregistrées, avec qui a parlé quand.",
+    "commandsFooter": "Les commandes « Ifa » utilisent toujours Whisper, installé avec la voix.",
+    "recommendedOption": "{label} (recommandé)",
+    "live": "Texte en direct",
+    "library": "Modèles de transcription",
+    "libraryHint": "Tout reste sur votre ordinateur. Rien n’est téléchargé sans votre clic.",
+    "free": "{size} libres.",
+    "showPersonal": "Afficher les modèles à usage personnel",
+    "showPersonalHint": "Leur licence ne permet pas un usage professionnel sans vérification.",
+    "recommendedFor": {
+      "dictation": "Recommandé pour la dictée",
+      "meetings": "Recommandé pour les réunions",
+      "both": "Recommandé"
+    },
+    "installed": "Installé",
+    "personalUse": "Usage personnel",
+    "tooBig": "Trop lourd pour cet ordinateur",
+    "unavailable": "Pas encore disponible sur cette plateforme",
+    "commands": "Utilisé par les commandes « Ifa »",
+    "ram": "{ram} de mémoire",
+    "speed": {
+      "fast": "Très rapide",
+      "quick": "Rapide",
+      "medium": "Moyen",
+      "slow": "Lent",
+      "unknown": "Vitesse inconnue"
+    },
+    "speedValue": "{tier} (×{x})",
+    "speedMeasured": "mesuré sur un Mac Intel",
+    "speedEstimated": "estimation",
+    "werFr": "{wer} % d’erreurs en français",
+    "languages": {
+      "one": "{lang} seulement",
+      "many": "{n} langues, dont le français",
+      "manyNoFr": "{n} langues, sans le français"
+    },
+    "languageNames": {
+      "fr": "Français",
+      "en": "Anglais"
+    },
+    "licence": "Licence {licence}",
+    "download": "Télécharger ({size})",
+    "downloadPersonal": "Télécharger pour un usage personnel",
+    "progress": "{pct} %",
+    "cancel": "Annuler",
+    "delete": "Supprimer",
+    "deleteTitle": "Supprimer {label} ?",
+    "deleteBody": "Ses fichiers seront effacés de cet ordinateur. Vous pourrez le télécharger à nouveau.",
+    "unavailableBrain": "La bibliothèque n’est pas joignable pour le moment.",
+    "errors": {
+      "unknown_model": "Ce modèle n’existe pas.",
+      "unavailable": "Ce modèle ne fonctionne pas encore sur cette plateforme.",
+      "personal_use": "Confirmez l’usage personnel pour télécharger ce modèle.",
+      "not_installed": "Téléchargez d’abord ce modèle.",
+      "wrong_use": "Ce modèle ne convient pas à cet usage.",
+      "commands": "Ce modèle sert aux commandes « Ifa » : il reste installé.",
+      "busy": "Un téléchargement est déjà en cours.",
+      "disk_full": "Pas assez d’espace disque.",
+      "other": "L’opération a échoué. Réessayez."
+    }
   }
 }

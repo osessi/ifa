@@ -6,7 +6,7 @@
 
 use crate::asr::{TimedTranscriber, TimedWord};
 use crate::{ModelPaths, VoiceError, SAMPLE_RATE};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
@@ -57,7 +57,7 @@ pub enum Lang {
 }
 
 impl Lang {
-    fn code(self) -> Option<&'static str> {
+    pub(crate) fn code(self) -> Option<&'static str> {
         match self {
             Lang::Fr => Some("fr"),
             Lang::En => Some("en"),
@@ -199,7 +199,16 @@ impl Stt {
     pub fn new(paths: &ModelPaths, size: WhisperSize, threads: u32) -> Self {
         let path = paths.whisper(size);
         Self::with_loader(Box::new(move || {
-            Ok(Box::new(WhisperEngine::load(&path, threads)?))
+            Ok(Box::new(WhisperEngine::load(&path, threads, false)?))
+        }))
+    }
+
+    /// Whisper from any ggml file (the transcription library's models), loaded on first use.
+    /// `full_ctx`: always the full 30 s encoder window (large-v3 and its turbo and distilled
+    /// variants lose words with a shortened one).
+    pub fn from_file(path: PathBuf, threads: u32, full_ctx: bool) -> Self {
+        Self::with_loader(Box::new(move || {
+            Ok(Box::new(WhisperEngine::load(&path, threads, full_ctx)?))
         }))
     }
 
@@ -270,10 +279,11 @@ impl TimedTranscriber for Stt {
 struct WhisperEngine {
     state: WhisperState,
     threads: i32,
+    full_ctx: bool,
 }
 
 impl WhisperEngine {
-    fn load(path: &Path, threads: u32) -> Result<Self, VoiceError> {
+    fn load(path: &Path, threads: u32, full_ctx: bool) -> Result<Self, VoiceError> {
         if !path.is_file() {
             return Err(VoiceError::ModelMissing(path.to_path_buf()));
         }
@@ -291,6 +301,7 @@ impl WhisperEngine {
         Ok(Self {
             state,
             threads: threads.max(1) as i32,
+            full_ctx,
         })
     }
 }
@@ -306,7 +317,11 @@ impl Engine for WhisperEngine {
         params.set_print_realtime(false);
         params.set_print_special(false);
         params.set_print_timestamps(false);
-        params.set_audio_ctx(audio_ctx(pcm.len()));
+        params.set_audio_ctx(if self.full_ctx {
+            0
+        } else {
+            audio_ctx(pcm.len())
+        });
         params.set_temperature_inc(0.0);
         params.set_no_speech_thold(NO_SPEECH_THOLD);
         // One segment per word, each with its own start and end (centiseconds).

@@ -54,6 +54,8 @@ const PROGRESS_INTERVAL_MS = 250;
 export interface VoicePackDeps {
   /** Which pack this instance serves (default: the voice pack). */
   pack?: 'voice' | 'asr';
+  /** These pinned files instead of a pack's (a transcription library model), progress under `downloadId`. */
+  files?: { ids: readonly string[]; downloadId: string };
   fetch?: typeof fetch;
   statfs?: (dir: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
   /** Pinned entries (tests: in-memory files). */
@@ -72,6 +74,7 @@ export class VoicePack {
   private readonly onReady: () => void;
   private readonly now: () => number;
   private readonly pack: 'voice' | 'asr';
+  private readonly files: VoicePackDeps['files'];
   /** Files already hashed, by name: `size:mtime` when they matched their pin. */
   private readonly verifiedFiles = new Map<string, string>();
   private active: { controller: AbortController; done: Promise<void> } | null = null;
@@ -88,10 +91,12 @@ export class VoicePack {
     this.onReady = deps.onReady ?? (() => {});
     this.now = deps.now ?? Date.now;
     this.pack = deps.pack ?? 'voice';
+    this.files = deps.files;
   }
 
   /** This pack's files (`profile` picks the voice pack's whisper; the ASR pack has none). */
   private entries(profile: TierPrefs['profile']): VoicePackEntry[] {
+    if (this.files) return this.files.ids.flatMap((id) => this.catalog.filter((c) => c.id === id));
     if (this.pack === 'voice') return voicePackEntries(profile, this.catalog);
     return ASR_PACK_IDS.flatMap((id) => this.catalog.filter((c) => c.id === id));
   }
@@ -134,6 +139,11 @@ export class VoicePack {
     return true;
   }
 
+  /** A download is starting or running. */
+  isBusy(): boolean {
+    return this.active !== null || this.starting;
+  }
+
   /** Resolves once no download is running (tests). */
   async settled(): Promise<void> {
     await this.active?.done;
@@ -142,7 +152,7 @@ export class VoicePack {
   private async run(todo: VoicePackEntry[], total: number, keep: ReadonlySet<string>, signal: AbortSignal): Promise<void> {
     let done = 0;
     let lastEmit = 0;
-    const id = this.pack === 'asr' ? ASR_PACK_DOWNLOAD_ID : VOICE_PACK_DOWNLOAD_ID;
+    const id = this.files?.downloadId ?? (this.pack === 'asr' ? ASR_PACK_DOWNLOAD_ID : VOICE_PACK_DOWNLOAD_ID);
     const emit = (p: Omit<LocalDownloadProgress, 'id'>) => this.onProgress({ id, ...p });
     try {
       await mkdir(this.dir, { recursive: true });
@@ -169,7 +179,7 @@ export class VoicePack {
         this.remember(e);
         done += e.sizeBytes;
       }
-      if (this.pack === 'voice') await this.dropOtherWhispers(keep);
+      if (this.pack === 'voice' && !this.files) await this.dropOtherWhispers(keep);
       emit({ state: 'done', receivedBytes: total, totalBytes: total });
       this.onReady();
     } catch (e) {
