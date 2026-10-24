@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { INITIAL_BAND, NOTICE_MS, next, nextDeadline, parseBandEvent, visible, type BandEvent, type BandModel } from './fsm';
+import { INITIAL_BAND, NOTICE_MS, PREVIEW_MAX, next, nextDeadline, parseBandEvent, visible, type BandEvent, type BandModel } from './fsm';
 import { bandSize, elapsed, initials, levelBars, BAR_MAX, BAR_MIN, SHOULDER, WING } from './layout';
 
 const run = (events: [BandEvent, number][], from: BandModel = INITIAL_BAND) => events.reduce((m, [ev, at]) => next(m, ev, at), from);
@@ -132,5 +132,14 @@ describe('band layout', () => {
     expect(data({ phase: 'copied', reason: 'secure' })).toEqual({ phase: 'copied', reason: 'secure' });
     expect(data({ phase: 'pasting', reason: '<b>' })).toEqual({});
     expect(data({ phase: 'error', reason: 'mic', text: 'dictated words' })).toEqual({ phase: 'error', reason: 'mic' });
+  });
+
+  it('live dictation text is kept plain and bounded to its end', () => {
+    const ev = parseBandEvent({ type: 'start', kind: 'dictation', data: { phase: 'listening', preview: `${'a'.repeat(300)}fin` } });
+    const preview = ev?.type === 'start' ? ev.data?.preview : undefined;
+    expect(preview).toHaveLength(PREVIEW_MAX);
+    expect(preview?.endsWith('fin')).toBe(true);
+    const none = parseBandEvent({ type: 'start', kind: 'dictation', data: { preview: 42 } });
+    expect(none?.type === 'start' && none.data?.preview).toBeUndefined();
   });
 });

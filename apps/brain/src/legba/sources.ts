@@ -6,10 +6,10 @@ import type { SettingsReader } from '../tools/types.js';
 export type { SourcePolicy };
 
 /** Sources the settings show a three-way control for. Any other `[a-z_]{1,32}` source is accepted. */
-export const KNOWN_SOURCES = ['activity', 'calendar', 'files', 'gmail', 'messages', 'mail', 'screen', 'weather', 'whatsapp'] as const;
+export const KNOWN_SOURCES = ['activity', 'calendar', 'dictation', 'files', 'gmail', 'messages', 'mail', 'meetings', 'screen', 'weather', 'whatsapp'] as const;
 
-/** Every source not listed is `online`. */
-export const DEFAULT_SOURCE_POLICY: Readonly<Record<string, SourcePolicy>> = { whatsapp: 'local', activity: 'local' };
+/** Every source not listed is `online`. Dictation stays on the machine until the owner allows its clean-up online. */
+export const DEFAULT_SOURCE_POLICY: Readonly<Record<string, SourcePolicy>> = { whatsapp: 'local', activity: 'local', dictation: 'local' };
 
 const SOURCE_RE = /^[a-z_]{1,32}$/;
 const recordSchema = z.record(z.string(), z.unknown());

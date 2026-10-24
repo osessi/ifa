@@ -318,6 +318,7 @@ pub async fn stt_delete(
 #[tauri::command]
 pub async fn stt_choose(
     window: tauri::Window,
+    app: AppHandle,
     supervisor: State<'_, Supervisor>,
     usage: String,
     id: String,
@@ -328,8 +329,12 @@ pub async fn stt_choose(
         "models.stt.choose",
         json!({ "use": usage, "id": id }),
     )
-    .await
-    .map(|_| ())
+    .await?;
+    // The dictation service reads its model at once.
+    if usage == "dictation" {
+        tauri::async_runtime::spawn(crate::dictation::sync(app));
+    }
+    Ok(())
 }
 
 // --- Fenêtres ----------------------------------------------------------------------------

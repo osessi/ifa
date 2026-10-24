@@ -1657,7 +1657,7 @@ fn dictation_shares_the_listening_engines_mic() {
     hub.start();
     assert!(eventually(|| hub.status().state == StateName::Idle));
     assert_eq!(backend.opens(), 1);
-    assert!(hub.dictation_begin().is_ok());
+    assert!(hub.dictation_begin(None).is_ok());
     std::thread::sleep(Duration::from_millis(50));
     for _ in 0..10 {
         tx.send([0.25; FRAME]).unwrap();
@@ -1687,8 +1687,9 @@ fn dictation_without_a_voiceprint_opens_its_own_mic_until_release() {
         .contains(&disabled(Reason::NotEnrolled))));
     assert_eq!(backend.opens(), 0);
     let tx = backend.feed();
+    let (live_tx, live) = crossbeam_channel::bounded(64);
     assert!(
-        hub.dictation_begin().is_ok(),
+        hub.dictation_begin(Some(live_tx)).is_ok(),
         "the key press is the owner's act"
     );
     assert_eq!(backend.opens(), 1);
@@ -1702,6 +1703,8 @@ fn dictation_without_a_voiceprint_opens_its_own_mic_until_release() {
         .unwrap()
         .unwrap();
     assert_eq!(count_of(&pcm, 0.25), 10 * FRAME);
+    // Live text saw the same frames as they came.
+    assert_eq!(live.try_iter().flatten().collect::<Vec<f32>>(), pcm);
     assert!(seen
         .voice()
         .iter()
@@ -1727,7 +1730,7 @@ fn dictation_cancel_closes_its_own_mic() {
         .voice()
         .contains(&disabled(Reason::NotEnrolled))));
     let tx = backend.feed();
-    assert!(hub.dictation_begin().is_ok());
+    assert!(hub.dictation_begin(None).is_ok());
     hub.dictation_cancel();
     assert!(eventually(|| tx.send([0.0; FRAME]).is_err()));
     assert!(hub
@@ -1747,7 +1750,7 @@ fn dictation_without_mic_permission_never_prompts() {
             .voice()
             .iter()
             .any(|e| matches!(e, VoiceEventDto::State { .. }))));
-        assert!(hub.dictation_begin().is_err());
+        assert!(hub.dictation_begin(None).is_err());
         assert_eq!(backend.opens(), 0);
         assert_eq!(
             backend.requests(),

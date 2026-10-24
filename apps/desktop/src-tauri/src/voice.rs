@@ -489,7 +489,11 @@ struct SoloDictation {
 }
 
 impl SoloDictation {
-    fn start(mut source: Box<dyn AudioSource>, hub: std::sync::Weak<Inner>) -> Self {
+    fn start(
+        mut source: Box<dyn AudioSource>,
+        hub: std::sync::Weak<Inner>,
+        live: Option<crossbeam_channel::Sender<Vec<f32>>>,
+    ) -> Self {
         let end: Arc<Mutex<Option<Instant>>> = Arc::default();
         let cancelled = Arc::new(AtomicBool::new(false));
         let (tx, done) = crossbeam_channel::bounded(1);
@@ -523,6 +527,9 @@ impl SoloDictation {
                     }
                     if pcm.len() + FRAME <= SOLO_MAX_SAMPLES {
                         pcm.extend_from_slice(&frame);
+                        if let Some(live) = &live {
+                            let _ = live.try_send(frame.to_vec());
+                        }
                     }
                     energy += frame.iter().map(|s| s * s).sum::<f32>() / FRAME as f32;
                     frames += 1;
@@ -824,16 +831,22 @@ impl VoiceHub {
     /// now and closes on [`dictation_end`](Self::dictation_end) or
     /// [`dictation_cancel`](Self::dictation_cancel): the key press is the owner's act. Its frames
     /// never reach the wake word, the voiceprint or the taps. Never asks for the microphone.
-    pub fn dictation_begin(&self) -> Result<(), DictationRefused> {
+    /// `live`: every kept frame also goes there as it is captured (live text).
+    pub fn dictation_begin(
+        &self,
+        live: Option<crossbeam_channel::Sender<Vec<f32>>>,
+    ) -> Result<(), DictationRefused> {
         {
             let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             if s.session.is_some() {
                 return Err(DictationRefused::Unavailable("enrôlement en cours".into()));
             }
             if let (Some(engine), false) = (&s.engine, s.state.0 == StateName::Disabled) {
-                return engine
-                    .dictation_begin()
-                    .map_err(|e| DictationRefused::Unavailable(e.to_string()));
+                return match live {
+                    Some(live) => engine.dictation_begin_live(live),
+                    None => engine.dictation_begin(),
+                }
+                .map_err(|e| DictationRefused::Unavailable(e.to_string()));
             }
         }
         if self.inner.backend.mic().status() != MicAuth::Authorized {
@@ -844,7 +857,7 @@ impl VoiceHub {
             .backend
             .open_mic()
             .map_err(|e| DictationRefused::Unavailable(e.to_string()))?;
-        let solo = SoloDictation::start(source, Arc::downgrade(&self.inner));
+        let solo = SoloDictation::start(source, Arc::downgrade(&self.inner), live);
         let old = self
             .inner
             .state

@@ -26,7 +26,7 @@ export const SHOWN_IN_FULLSCREEN: readonly BandKind[] = ['call', 'drop', 'dictat
 export const NOTICE_KEYS = ['filesReceived', 'folderRefused', 'tooMany', 'tooLarge', 'notFile', 'unavailable', 'updateFailed', 'updateDeferred', 'meetingMic', 'meetingProcessing', 'meetingReady', 'meetingFailed', 'voicesCorrupt'] as const;
 export type NoticeKey = (typeof NOTICE_KEYS)[number];
 
-/** Where a dictation is (`listening` when absent); the band never gets the dictated text. */
+/** Where a dictation is (`listening` when absent); the band gets text only as `preview` (live text). */
 export const DICTATION_PHASES = ['listening', 'transcribing', 'copied', 'error'] as const;
 export type DictationPhase = (typeof DICTATION_PHASES)[number];
 /** Why a dictation was not pasted (« Copier » offered) or failed. */
@@ -51,6 +51,8 @@ export interface BandData {
   /** Dictation. */
   phase?: DictationPhase;
   reason?: DictationReason;
+  /** Dictation: the end of the text so far, while the owner speaks (a streaming model only). */
+  preview?: string;
 }
 
 export interface BandItem {
@@ -76,6 +78,9 @@ export type BandEvent =
 
 export const INITIAL_BAND: BandModel = { items: {}, level: 0 };
 
+/** Characters of live dictation text the band keeps (its end). */
+export const PREVIEW_MAX = 120;
+
 /** Bounded plain strings: names from a banner can be anything. */
 const TEXT_MAX = 120;
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 ? v.slice(0, TEXT_MAX) : undefined);
@@ -99,6 +104,8 @@ function parseData(raw: unknown): BandData {
   if (NOTICE_KEYS.includes(r.notice as NoticeKey)) data.notice = r.notice as NoticeKey;
   if (DICTATION_PHASES.includes(r.phase as DictationPhase)) data.phase = r.phase as DictationPhase;
   if (DICTATION_REASONS.includes(r.reason as DictationReason)) data.reason = r.reason as DictationReason;
+  // Shown as plain text, its end only.
+  if (typeof r.preview === 'string' && r.preview.length > 0) data.preview = Array.from(r.preview).slice(-PREVIEW_MAX).join('');
   if (Number.isInteger(r.count) && (r.count as number) >= 0 && (r.count as number) <= 1000) data.count = r.count as number;
   return data;
 }

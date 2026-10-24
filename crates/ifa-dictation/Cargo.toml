@@ -12,6 +12,8 @@ serde_json = "1"
 crossbeam-channel = "0.5"
 # Typing fallback: chunks cut between graphemes.
 unicode-segmentation = "1"
+# Copies of dictated text are wiped.
+zeroize = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

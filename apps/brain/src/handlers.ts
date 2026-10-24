@@ -27,6 +27,7 @@ import { RUN_NOW_TURN_FR } from './agent/prompts.fr.js';
 import { receiveDrop } from './files/ingest.js';
 import { FILES_FR } from './files/phrases.fr.js';
 import { answered as callAnswered, ringing as callRinging } from './calls/ringing.js';
+import { polishDictation } from './dictation/polish.js';
 import { recordSessions } from './memory/activity.js';
 import type { MemoryService } from './memory/service.js';
 import { IntentBus } from './triggers/bus.js';
@@ -586,6 +587,13 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   });
   server.onNotification('calls.answered', (p) => {
     if (ctx.db) callAnswered(ctx.db, p);
+  });
+
+  // Dictation clean-up: the text is data for one tool-less call, never stored or logged.
+  server.register('dictation.polish', async (p) => {
+    const opened = db();
+    const service = agent();
+    return polishDictation(p, { db: opened, settings: settingsFromDb(opened), pick: (o) => service.triageModel(o), now: Date.now });
   });
 
   return ctx;

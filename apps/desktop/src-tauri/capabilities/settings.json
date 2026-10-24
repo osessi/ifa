@@ -39,6 +39,7 @@
     "allow-stt-cancel",
     "allow-stt-delete",
     "allow-stt-choose",
+    "allow-dictation-stats",
     "allow-usage-summary",
     "allow-denied-apps-set",
     "allow-denied-apps-get",

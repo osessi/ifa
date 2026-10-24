@@ -109,23 +109,26 @@ unsafe fn open(hwnd: Option<HWND>) -> bool {
     false
 }
 
-/// Copies `data` into new global memory and hands it to the clipboard (open).
-unsafe fn set_bytes(format: u32, data: &[u8]) {
+/// Copies `data` into new global memory and hands it to the clipboard (open); `false` when the
+/// clipboard did not take it.
+unsafe fn set_bytes(format: u32, data: &[u8]) -> bool {
     // SAFETY: fresh allocation, written within its size, freed if the clipboard refuses it.
     unsafe {
         let Ok(hg) = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1)) else {
-            return;
+            return false;
         };
         let ptr = GlobalLock(hg) as *mut u8;
         if ptr.is_null() {
             let _ = GlobalFree(Some(hg));
-            return;
+            return false;
         }
         std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
         let _ = GlobalUnlock(hg);
         if SetClipboardData(format, Some(HANDLE(hg.0))).is_err() {
             let _ = GlobalFree(Some(hg));
+            return false;
         }
+        true
     }
 }
 
@@ -147,22 +150,40 @@ unsafe fn restore_into(hwnd: Option<HWND>, s: &Snapshot) {
 }
 
 /// A plain copy of `text` (the owner asked for it: no privacy formats).
+/// The owner's « Copier »: a real copy, kept out of the clipboard history, the cloud clipboard
+/// and monitoring apps; a failure is reported, never a silent `Ok`.
 pub(crate) fn copy_text(text: &str) -> Result<(), String> {
-    let bytes: Vec<u8> = text
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .flat_map(|u| u.to_le_bytes())
-        .collect();
+    let bytes: zeroize::Zeroizing<Vec<u8>> = zeroize::Zeroizing::new(
+        text.encode_utf16()
+            .chain(std::iter::once(0))
+            .flat_map(|u| u.to_le_bytes())
+            .collect(),
+    );
     // SAFETY: opened and closed here.
     unsafe {
         if !open(None) {
             return Err("clipboard busy".into());
         }
-        let _ = EmptyClipboard();
-        set_bytes(u32::from(CF_UNICODETEXT.0), &bytes);
+        let written = EmptyClipboard().map_err(|e| e.to_string()).and_then(|()| {
+            for (name, value) in [
+                (w!("ExcludeClipboardContentFromMonitorProcessing"), 1u32),
+                (w!("CanIncludeInClipboardHistory"), 0u32),
+                (w!("CanUploadToCloudClipboard"), 0u32),
+            ] {
+                let format = RegisterClipboardFormatW(name);
+                if format != 0 {
+                    set_bytes(format, &value.to_le_bytes());
+                }
+            }
+            if set_bytes(u32::from(CF_UNICODETEXT.0), &bytes) {
+                Ok(())
+            } else {
+                Err("clipboard not written".to_string())
+            }
+        });
         let _ = CloseClipboard();
+        written
     }
-    Ok(())
 }
 
 /// Renders the promised text; the clipboard is already open.

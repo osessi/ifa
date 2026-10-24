@@ -399,7 +399,7 @@ impl PasteQueue {
     }
 
     /// Blocks until the paste (and its restore) is done.
-    pub fn paste(&self, text: String, opts: PasteOpts) -> PasteOutcome {
+    pub fn paste(&self, text: &str, opts: PasteOpts) -> PasteOutcome {
         let mut b = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Backends {
             clip,
@@ -408,7 +408,7 @@ impl PasteQueue {
             clock,
         } = &mut *b;
         paste_text(
-            &text,
+            text,
             &opts,
             clip.as_mut(),
             keys.as_mut(),

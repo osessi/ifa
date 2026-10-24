@@ -44,7 +44,7 @@ describe('source policy', () => {
     const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
     setSetting(db, 'privacy.sources', { calendar: 'refuse', whatsapp: 'online' });
     // Google Agenda in the browser inherits the calendar's refusal.
-    expect(loadLocalOnlySources(db).sort()).toEqual(['activity', 'calendar', 'google_calendar_web']);
+    expect(loadLocalOnlySources(db).sort()).toEqual(['activity', 'calendar', 'dictation', 'google_calendar_web']);
     db.close();
   });
 

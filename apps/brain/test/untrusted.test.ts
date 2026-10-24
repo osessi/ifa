@@ -311,7 +311,7 @@ describe('TurnTaint', () => {
   });
 
   it('source_override_and_trusted_tools', () => {
-    const taint = new TurnTaint(['whatsapp', 'activity']);
+    const taint = new TurnTaint(['whatsapp', 'activity', 'dictation']);
     taint.absorb(tool('volume_get', 'trusted'));
     expect(taint).toMatchObject({ tainted: false, localOnly: false });
     // Capture d'écran d'une fenêtre WhatsApp : la source précise l'emporte.
@@ -324,20 +324,20 @@ describe('TurnTaint', () => {
 
   it('local_only_sources_setting', () => {
     const db = openDb();
-    expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity']);
+    expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity', 'dictation']);
     setSetting(db, 'privacy.local_only_sources', ['files', 'screen']);
-    expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity', 'files', 'screen']);
+    expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity', 'dictation', 'files', 'screen']);
     const taint = new TurnTaint(loadLocalOnlySources(db));
     taint.absorb(filesSearch);
     expect(taint.localOnly).toBe(true);
     setSetting(db, 'privacy.local_only_sources', 'whatsapp');
-    expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity']);
+    expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity', 'dictation']);
     // An empty legacy list never drops the defaults (stricter wins).
     setSetting(db, 'privacy.local_only_sources', []);
-    expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity']);
+    expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity', 'dictation']);
     // Activity stays local-only whatever the settings say.
     setSetting(db, 'privacy.sources', { activity: 'online', whatsapp: 'online' });
-    expect(loadLocalOnlySources(db)).toEqual(['activity']);
+    expect(loadLocalOnlySources(db)).toEqual(['activity', 'dictation']);
     db.close();
   });
 });

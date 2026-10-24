@@ -33,6 +33,7 @@ const COMMANDS: &[&str] = &[
     "stt_cancel",
     "stt_delete",
     "stt_choose",
+    "dictation_stats",
     "usage_summary",
     "ask_hide",
     "bubble_show",

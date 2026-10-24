@@ -17,7 +17,7 @@ const PHRASE: &str = "Bonjour Awa, voilà le devis — à demain 👍";
 fn owner_paste_into_frontmost_app() {
     println!("click into a text field: pasting in 3 s…");
     std::thread::sleep(Duration::from_secs(3));
-    let outcome = PasteQueue::system().paste(PHRASE.to_string(), PasteOpts::default());
+    let outcome = PasteQueue::system().paste(PHRASE, PasteOpts::default());
     println!("outcome: {outcome:?}");
 }
 

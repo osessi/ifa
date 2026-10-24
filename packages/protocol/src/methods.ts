@@ -52,6 +52,7 @@ import {
   memoryUpdateParamsSchema,
   mergeCandidateSchema,
 } from './memory.js';
+import { DICTATION_TEXT_MAX, dictationPolishParamsSchema } from './dictation.js';
 
 const noParams = z.object({}).strict().optional();
 const okBool = z.object({ ok: z.boolean() });
@@ -339,7 +340,15 @@ export const methods = {
     params: z.object({ app: z.string().max(80).nullable(), caller: z.string().max(80).nullable() }).strict(),
     result: z.object({ announce: z.boolean(), answer: z.boolean(), text: z.string().max(200).nullable() }),
   },
-  /** Automations for the panel (not in `panel.snapshot`, which keeps its size budget). */
+  /**
+   * Dictation clean-up (core -> brain): the words after the owner's text rules, rewritten by one
+   * tool-less call under the `dictation` source's policy (local by default). The text is data: never
+   * stored, never logged. Late, refused or implausible: `fallback`, and `text` is the input as is.
+   */
+  'dictation.polish': {
+    params: dictationPolishParamsSchema,
+    result: z.object({ text: z.string().max(DICTATION_TEXT_MAX * 4), fallback: z.boolean() }),
+  },  /** Automations for the panel (not in `panel.snapshot`, which keeps its size budget). */
   'automations.list': {
     params: noParams,
     result: z.object({ items: z.array(automationSchema).max(AUTOMATIONS_MAX) }),

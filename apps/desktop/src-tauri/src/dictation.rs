@@ -6,8 +6,8 @@
 //!
 //! Privacy: the dictated text stays in this process. It never reaches the agent, a log, the
 //! memory or an event (the band gets phases only); it goes to the brain only when the owner turned
-//! on the brain's clean-up (`polish`, off by default; A6 routes it under the `dictation` source's
-//! local/online policy). The last text is kept in RAM (zeroized) for « Coller à nouveau » and the
+//! on the brain's clean-up (`polish`, off by default; the brain routes it under the `dictation`
+//! source's policy, local unless the owner allows it online). The last text is kept in RAM (zeroized) for « Coller à nouveau » and the
 //! band's « Copier », and dropped when the session locks or the Mac sleeps. Stats are counts only.
 
 use std::path::PathBuf;
@@ -28,8 +28,12 @@ pub use crate::voice::DictationRefused;
 
 /// Setting holding [`DictationConfig`] (written by the settings window).
 pub const CONFIG_KEY: &str = "dictation.config";
-/// Longest wait for the brain's clean-up before the deterministic text is pasted.
-pub const POLISH_DEADLINE: Duration = Duration::from_millis(2500);
+/// Longest wait for the brain's clean-up before the deterministic text is pasted. The brain keeps
+/// its own, shorter budget (2 s online, 5.5 s on a local model, for a prompt or a translation) and
+/// answers the input as is when late: this one only covers a brain that does not answer.
+pub const POLISH_DEADLINE: Duration = Duration::from_millis(6500);
+/// Setting of the transcription library holding the model chosen for dictation.
+pub const MODEL_KEY: &str = "transcription.dictation";
 /// Longest wait for the engine to hand the audio over (it may be finishing a transcription).
 const AUDIO_WAIT: Duration = Duration::from_secs(10);
 /// Under this much audio the key was only held: nothing is transcribed.
@@ -67,8 +71,64 @@ pub struct DictationConfig {
     /// Recognition language ("fr", "en"; Parakeet detects it itself).
     pub lang: String,
     pub rules: TextRules,
-    /// Let the brain clean up the « soigné » style (A6); off: everything stays on this computer.
+    /// Let the brain rewrite the « naturel » and « soigné » styles; off: the rules alone.
     pub polish: bool,
+    /// What the brain does when `polish` is on.
+    pub mode: PolishMode,
+    /// Language of `PolishMode::Translate` ("en", "pt-BR").
+    pub target_lang: String,
+    /// The library model chosen in « Transcription » (`transcription.dictation`, its own setting).
+    #[serde(skip)]
+    pub model: Option<String>,
+}
+
+/// What the brain does with the words: clean them up, make a structured prompt, translate them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PolishMode {
+    #[default]
+    Polish,
+    Prompt,
+    Translate,
+}
+
+impl PolishMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            PolishMode::Polish => "polish",
+            PolishMode::Prompt => "prompt",
+            PolishMode::Translate => "translate",
+        }
+    }
+}
+
+/// One clean-up request (`dictation.polish`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PolishRequest<'a> {
+    pub text: &'a str,
+    pub lang: &'a str,
+    pub app: Option<&'a str>,
+    /// `Natural` or `Polished` (never `Verbatim`).
+    pub style: Style,
+    pub mode: PolishMode,
+    pub target_lang: &'a str,
+}
+
+impl PolishRequest<'_> {
+    /// The brain's params; the target language only for a translation.
+    pub fn params(&self) -> Value {
+        let style = if self.style == Style::Polished {
+            "polished"
+        } else {
+            "natural"
+        };
+        let mut p = json!({ "text": self.text, "lang": self.lang, "app": self.app, "style": style,
+            "mode": self.mode.as_str() });
+        if self.mode == PolishMode::Translate {
+            p["targetLang"] = self.target_lang.into();
+        }
+        p
+    }
 }
 
 impl Default for DictationConfig {
@@ -79,6 +139,9 @@ impl Default for DictationConfig {
             lang: "fr".into(),
             rules: TextRules::default(),
             polish: false,
+            mode: PolishMode::Polish,
+            target_lang: "en".into(),
+            model: None,
         }
     }
 }
@@ -138,7 +201,13 @@ pub fn copy_reason(r: CopyReason) -> &'static str {
 /// Everything the service does outside itself (the app; fakes in tests).
 pub trait Deps: Send + Sync {
     /// Starts recording on the voice engine's microphone; `Err` when the voice is disabled.
-    fn begin(&self) -> Result<(), DictationRefused>;
+    /// `live`: every kept frame also goes there (live text).
+    fn begin(&self, live: Option<Sender<Vec<f32>>>) -> Result<(), DictationRefused>;
+    /// A live-text session of the chosen model, when it streams and this machine can afford it
+    /// ([`live_allowed`]); `None`: the band shows no text before the end.
+    fn live(&self, _model: Option<&str>, _lang: &str) -> Option<Box<dyn LiveText>> {
+        None
+    }
     /// Ends it; the audio arrives on the receiver.
     fn end(&self) -> Receiver<Result<Vec<f32>, VoiceError>>;
     fn cancel(&self);
@@ -146,24 +215,75 @@ pub trait Deps: Send + Sync {
     fn earcon(&self, kind: Earcon);
     /// Bundle id (macOS) or exe name (Windows) of the app in front.
     fn front_app(&self) -> Option<String>;
-    fn paste(&self, text: String) -> PasteOutcome;
+    fn paste(&self, text: &str) -> PasteOutcome;
     fn copy(&self, text: &str) -> Result<(), String>;
-    /// The brain's clean-up within `deadline`; `None` when late or failed.
-    fn polish(
-        &self,
-        text: &str,
-        lang: &str,
-        app: Option<&str>,
-        deadline: Duration,
-    ) -> Option<String>;
-    fn record_stats(&self, words: u64, seconds: f64);
+    /// The brain's clean-up within `deadline`; `None` when late, failed or given back as is.
+    fn polish(&self, req: &PolishRequest<'_>, deadline: Duration) -> Option<String>;
+    /// Counts only: words, seconds and the app dictated into.
+    fn record_stats(&self, words: u64, seconds: f64, app: Option<&str>);
     /// « Coller à nouveau » on (a last text exists) or off.
     fn set_repaste(&self, on: bool);
 }
 
+/// Text as it is spoken, from a streaming model.
+pub trait LiveText: Send {
+    /// Adds 16 kHz audio; the text recognised so far.
+    fn push(&mut self, pcm: &[f32]) -> String;
+}
+
+/// Frames waiting for the live recogniser (about 10 s); beyond, frames skip live text only.
+const LIVE_QUEUE: usize = 512;
+/// The band's live text changes at most this often.
+const LIVE_EVERY: Duration = Duration::from_millis(150);
+/// Characters of live text the band gets (its end).
+const LIVE_CHARS: usize = 120;
+
+/// Live text only from a streaming model, and on a machine with power to spare: Apple Silicon or
+/// 8 physical cores (on a smaller Intel Mac the final pass would lose the CPU it needs).
+pub fn live_allowed(model: &ifa_voice::SttModel, apple_silicon: bool, physical_cores: u32) -> bool {
+    model.streaming
+        && model.kind == ifa_voice::SttKind::StreamingTransducer
+        && (apple_silicon || physical_cores >= 8)
+}
+
+/// The band's live text event: the end of the text so far, for the band window only.
+pub fn live_event(text: &str) -> Value {
+    let chars: Vec<char> = text.chars().collect();
+    let tail: String = chars[chars.len().saturating_sub(LIVE_CHARS)..]
+        .iter()
+        .collect();
+    json!({ "type": "start", "kind": "dictation", "data": { "phase": "listening", "preview": tail } })
+}
+
+/// Feeds the live recogniser until the recording drops its sink; the band gets the text while
+/// `open` (no live text after the key went up or Esc).
+fn run_live(
+    deps: Arc<dyn Deps>,
+    mut live: Box<dyn LiveText>,
+    frames: Receiver<Vec<f32>>,
+    open: Arc<Mutex<bool>>,
+) {
+    let mut shown = Zeroizing::new(String::new());
+    let mut last: Option<Instant> = None;
+    for frame in frames.iter() {
+        let text = Zeroizing::new(live.push(&frame));
+        if *text == *shown || last.is_some_and(|t| t.elapsed() < LIVE_EVERY) {
+            continue;
+        }
+        let open = open.lock().unwrap_or_else(|e| e.into_inner());
+        if !*open {
+            return;
+        }
+        deps.band(live_event(&text));
+        shown = text;
+        last = Some(Instant::now());
+    }
+}
+
 /// The recogniser (Parakeet or whisper in the app; a fake in tests).
 pub trait Recognizer: Send {
-    fn text(&mut self, pcm: &[f32], lang: &str) -> Result<String, String>;
+    /// `model`: the library model chosen for dictation (`None`: the default one).
+    fn text(&mut self, pcm: &[f32], lang: &str, model: Option<&str>) -> Result<String, String>;
     fn unload_if_idle(&mut self, _idle: Duration) {}
 }
 
@@ -172,7 +292,14 @@ pub trait Recognizer: Send {
 pub struct LastText {
     raw: Zeroizing<String>,
     pasted: Zeroizing<String>,
+    /// Forgotten after [`LAST_TTL`].
+    at: Instant,
 }
+
+/// « Coller à nouveau » and « Copier » keep the last text this long.
+pub const LAST_TTL: Duration = Duration::from_secs(120);
+/// A dictation without its key release (lost key-up, hands-free left on) ends on its own here.
+pub const DICTATION_MAX: Duration = Duration::from_secs(600);
 
 type Last = Arc<Mutex<Option<LastText>>>;
 
@@ -215,7 +342,7 @@ pub fn finish(
         deps.band(band_event(Phase::Cancelled));
         return None;
     }
-    let raw = match asr.text(pcm, &cfg.lang) {
+    let raw = match asr.text(pcm, &cfg.lang, cfg.model.as_deref()) {
         Ok(t) => Zeroizing::new(t),
         Err(e) => {
             log::warn!("dictation not transcribed: {e}");
@@ -224,23 +351,42 @@ pub fn finish(
         }
     };
     let (mut text, style) = shape(&raw, cfg, app);
-    if cfg.polish && style == Style::Polished && !is_terminal(app) {
-        if let Some(p) = deps.polish(&text, &cfg.lang, app, POLISH_DEADLINE) {
+    if cfg.polish && style != Style::Verbatim && !is_terminal(app) && !text.trim().is_empty() {
+        let req = PolishRequest {
+            text: &text,
+            lang: &cfg.lang,
+            app,
+            style,
+            mode: cfg.mode,
+            target_lang: &cfg.target_lang,
+        };
+        if let Some(p) = deps.polish(&req, POLISH_DEADLINE) {
             if !p.trim().is_empty() {
                 text = Zeroizing::new(p);
             }
         }
     }
+    // The owner may have switched apps while it was transcribed: it goes in shaped for the app in
+    // front now (one line in a terminal, never Enter), without the brain's rewrite.
+    let front = deps.front_app();
+    if front.as_deref() != app {
+        text = shape(&raw, cfg, front.as_deref()).0;
+    }
     if text.trim().is_empty() {
         deps.band(band_event(Phase::Cancelled));
         return None;
     }
-    deps.band(band_event(pasted_phase(deps.paste(text.to_string()))));
+    deps.band(band_event(pasted_phase(deps.paste(&text))));
     deps.record_stats(
         word_count(&text) as u64,
         pcm.len() as f64 / f64::from(SAMPLE_RATE),
+        front.as_deref(),
     );
-    Some(LastText { raw, pasted: text })
+    Some(LastText {
+        raw,
+        pasted: text,
+        at: Instant::now(),
+    })
 }
 
 /// Work for the transcription thread (one dictation at a time, in order).
@@ -291,6 +437,10 @@ pub struct Session {
     cfg: Arc<DictationConfig>,
     keys: KeyMachine,
     recording: bool,
+    /// The recording ends on its own at this time ([`DICTATION_MAX`]).
+    recording_until: Option<Instant>,
+    /// Live text may reach the band (the recording in progress has a live session).
+    live_open: Arc<Mutex<bool>>,
     deps: Arc<dyn Deps>,
     jobs: Sender<Job>,
     last: Last,
@@ -310,6 +460,8 @@ impl Session {
             cfg: Arc::new(DictationConfig::default()),
             keys: KeyMachine::new(KeyTiming::default()),
             recording: false,
+            recording_until: None,
+            live_open: Arc::default(),
             deps,
             jobs,
             last,
@@ -321,14 +473,27 @@ impl Session {
     }
 
     pub fn set_config(&mut self, cfg: DictationConfig) {
-        if !cfg.enabled {
+        // Another key (its listener replaced) or off: the old key's release will never come, so
+        // what it was recording is dropped.
+        if !cfg.enabled || cfg.key != self.cfg.key {
             self.cancel();
         }
         self.cfg = Arc::new(cfg);
     }
 
+    /// The next time [`tick`](Self::tick) has work: the key machine, the cap of a recording, the
+    /// last text's expiry.
     pub fn deadline(&self) -> Option<Instant> {
-        self.keys.deadline()
+        let last = self
+            .last
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|l| l.at + LAST_TTL);
+        [self.keys.deadline(), self.recording_until, last]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     pub fn key(&mut self, ev: KeyEv, at: Instant) {
@@ -341,6 +506,21 @@ impl Session {
         if let Some(a) = self.keys.tick(at) {
             self.act(a);
         }
+        if self.recording && self.recording_until.is_some_and(|u| at >= u) {
+            // As if released: what was said is transcribed and pasted.
+            log::info!("dictation ended at its time limit");
+            self.act(Action::Stop);
+            self.keys.reset();
+        }
+        let expired = self
+            .last
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|l| at >= l.at + LAST_TTL);
+        if expired {
+            self.forget_last();
+        }
     }
 
     fn act(&mut self, action: Action) {
@@ -350,7 +530,21 @@ impl Session {
                     self.keys.reset();
                     return;
                 }
-                if let Err(e) = self.deps.begin() {
+                let sink = self
+                    .deps
+                    .live(self.cfg.model.as_deref(), &self.cfg.lang)
+                    .and_then(|live| {
+                        let (tx, rx) = crossbeam_channel::bounded(LIVE_QUEUE);
+                        self.live_open = Arc::new(Mutex::new(true));
+                        let (deps, open) = (self.deps.clone(), self.live_open.clone());
+                        std::thread::Builder::new()
+                            .name("ifa-dictation-live".into())
+                            .spawn(move || run_live(deps, live, rx, open))
+                            .ok()
+                            .map(|_| tx)
+                    });
+                if let Err(e) = self.deps.begin(sink) {
+                    self.close_live();
                     log::info!("dictation unavailable: {e}");
                     self.keys.reset();
                     let reason = match e {
@@ -362,11 +556,14 @@ impl Session {
                     return;
                 }
                 self.recording = true;
+                self.recording_until = Some(Instant::now() + DICTATION_MAX);
                 self.deps.earcon(Earcon::Listen);
                 self.deps.band(band_event(Phase::Listening));
             }
             Action::Stop if self.recording => {
                 self.recording = false;
+                self.recording_until = None;
+                self.close_live();
                 // The app the owner dictated into, read when the key goes up.
                 let app = self.deps.front_app();
                 let audio = self.deps.end();
@@ -382,8 +579,15 @@ impl Session {
         }
     }
 
+    /// No more live text in the band for this recording.
+    fn close_live(&self) {
+        *self.live_open.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    }
+
     fn cancel(&mut self) {
         self.keys.reset();
+        self.close_live();
+        self.recording_until = None;
         if std::mem::take(&mut self.recording) {
             self.deps.cancel();
             self.deps.earcon(Earcon::Stop);
@@ -410,6 +614,7 @@ impl Session {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
+            .filter(|l| l.at.elapsed() < LAST_TTL)
             .map(|l| l.raw.clone());
         let Some(raw) = raw else { return };
         let app = self.deps.front_app();
@@ -417,7 +622,7 @@ impl Session {
         if text.trim().is_empty() {
             return;
         }
-        let phase = pasted_phase(self.deps.paste(text.to_string()));
+        let phase = pasted_phase(self.deps.paste(&text));
         if phase != Phase::Pasted {
             self.deps.band(band_event(phase));
         }
@@ -517,26 +722,76 @@ fn run(mut session: Session, msgs: Receiver<Msg>) {
     }
 }
 
-/// Reads `dictation.config` from the brain and applies it (brain ready, setting saved).
+/// Reads `dictation.config` and the chosen model from the brain and applies them (brain ready,
+/// setting saved, model chosen in « Transcription »).
 pub async fn sync(app: tauri::AppHandle) {
     use tauri::Manager;
     let Some(supervisor) = app.try_state::<crate::brain::Supervisor>() else {
         return;
     };
-    let value = match supervisor
-        .call("settings.get", json!({ "key": CONFIG_KEY }))
-        .await
-    {
-        Ok(r) => r.get("value").cloned().unwrap_or(Value::Null),
-        Err(e) => {
-            log::warn!("dictation settings not read: {e}");
-            return;
+    let mut values = Vec::new();
+    for key in [CONFIG_KEY, MODEL_KEY] {
+        match supervisor.call("settings.get", json!({ "key": key })).await {
+            Ok(r) => values.push(r.get("value").cloned().unwrap_or(Value::Null)),
+            Err(e) => {
+                log::warn!("dictation settings not read: {e}");
+                return;
+            }
         }
-    };
+    }
+    let mut cfg = DictationConfig::from_setting(&values[0]);
+    cfg.model = values[1].as_str().map(str::to_owned);
     if let Some(service) = app.try_state::<DictationService>() {
-        service.set_config(DictationConfig::from_setting(&value));
+        service.set_config(cfg);
     }
 }
+
+/// What the « Dictée » settings show of the stats: numbers only.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsSummary {
+    pub words: u64,
+    pub dictations: u64,
+    pub words_per_minute: u64,
+    pub minutes_saved: f64,
+    pub streak: u32,
+    pub today_words: u64,
+    /// (app id, words), most first.
+    pub top_apps: Vec<(String, u64)>,
+}
+
+pub fn summary(stats: &Stats, today: &str) -> StatsSummary {
+    let all = stats.totals(None);
+    StatsSummary {
+        words: all.words,
+        dictations: all.dictations,
+        words_per_minute: ifa_dictation::stats::words_per_minute(all.words, all.seconds),
+        minutes_saved: ifa_dictation::stats::minutes_saved(all.words, all.seconds),
+        streak: stats.streak(today),
+        today_words: stats.totals(Some(today)).words,
+        top_apps: stats.top_apps(5),
+    }
+}
+
+/// « Dictée » › « Statistiques »: read from the local stats file (an unreadable file reads as none).
+#[tauri::command]
+pub fn dictation_stats(
+    window: tauri::Window,
+    app: tauri::AppHandle,
+) -> Result<StatsSummary, String> {
+    use tauri::Manager;
+    crate::agent::check_window(window.label(), &[crate::agent::SETTINGS_LABEL])?;
+    let path = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join(STATS_FILE);
+    let stats = Stats::load(&path).unwrap_or_default();
+    Ok(summary(&stats, &local_day(crate::system_events::now_ms())))
+}
+
+/// The stats file in the app's data folder.
+const STATS_FILE: &str = "dictation-stats.json";
 
 /// Local calendar day "YYYY-MM-DD" of `now_ms` (the stats' key).
 pub fn local_day(now_ms: u64) -> String {
@@ -568,11 +823,37 @@ pub fn local_day(now_ms: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// Which recogniser serves a dictation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsrPick {
+    /// The library model chosen in « Transcription » (its id).
+    Library(&'static str),
+    /// Parakeet from the « Dictée et réunions » pack.
+    Pack,
+    /// The first verified whisper (the commands' model).
+    Whisper,
+}
+
+/// The chosen library model when it runs in this build and its files are all there; else the
+/// pack's Parakeet when present; else whisper.
+pub fn pick_asr(
+    chosen: Option<&str>,
+    installed: &dyn Fn(&ifa_voice::SttModel) -> bool,
+    pack: bool,
+) -> AsrPick {
+    match chosen.and_then(ifa_voice::stt_model) {
+        Some(m) if m.runtime_available() && installed(m) => AsrPick::Library(&m.id),
+        _ if pack => AsrPick::Pack,
+        _ => AsrPick::Whisper,
+    }
+}
+
 mod app_deps {
     use super::*;
     use crate::brain::Supervisor;
     use ifa_voice::{
-        default_asr, verified_whispers, AsrModel, Lang, ModelPaths, Parakeet, Stt, TimedTranscriber,
+        timed_transcriber, verified_whispers, Lang, ModelPaths, Parakeet, Streaming,
+        StreamingSession, Stt, TimedTranscriber, TimedWord,
     };
     use tauri::{AppHandle, Manager};
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -580,6 +861,11 @@ mod app_deps {
     pub struct AppDeps {
         app: AppHandle,
         paste: PasteQueue,
+        models: ModelPaths,
+        // shortcut: the streaming model stays loaded until another one is chosen; free it after
+        // idle if its memory matters on the machines that get live text.
+        streaming: Arc<Mutex<Option<(String, Streaming)>>>,
+        loading: Arc<std::sync::atomic::AtomicBool>,
         stats: Option<PathBuf>,
         /// One stats write at a time.
         stats_lock: Mutex<()>,
@@ -590,11 +876,10 @@ mod app_deps {
             Self {
                 app: app.clone(),
                 paste: PasteQueue::system(),
-                stats: app
-                    .path()
-                    .app_data_dir()
-                    .ok()
-                    .map(|d| d.join("dictation-stats.json")),
+                models: models_paths(app),
+                streaming: Arc::default(),
+                loading: Arc::default(),
+                stats: app.path().app_data_dir().ok().map(|d| d.join(STATS_FILE)),
                 stats_lock: Mutex::new(()),
             }
         }
@@ -605,10 +890,51 @@ mod app_deps {
     }
 
     impl Deps for AppDeps {
-        fn begin(&self) -> Result<(), DictationRefused> {
+        fn begin(&self, live: Option<Sender<Vec<f32>>>) -> Result<(), DictationRefused> {
             self.hub()
                 .ok_or_else(|| DictationRefused::Unavailable("voix absente".into()))?
-                .dictation_begin()
+                .dictation_begin(live)
+        }
+        fn live(&self, model: Option<&str>, lang: &str) -> Option<Box<dyn LiveText>> {
+            let m = ifa_voice::stt_model(model?)?;
+            let hw = hardware();
+            let paths = self.models.clone();
+            if !m.runtime_available()
+                || !live_allowed(m, hw.0, hw.1)
+                || !m.paths(&paths).iter().all(|p| p.is_file())
+            {
+                return None;
+            }
+            let mut loaded = self.streaming.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((id, streaming)) = &*loaded {
+                if *id == m.id {
+                    return Some(Box::new(Live(streaming.session(lang_of(lang)))));
+                }
+            }
+            // Loading: this dictation has no live text.
+            if self.loading.load(std::sync::atomic::Ordering::Acquire) {
+                return None;
+            }
+            *loaded = None;
+            // Loaded in the background (a few seconds); the next dictation shows live text.
+            self.loading
+                .store(true, std::sync::atomic::Ordering::Release);
+            let (slot, loading, id) = (self.streaming.clone(), self.loading.clone(), m.id.clone());
+            let spawned = std::thread::Builder::new()
+                .name("ifa-dictation-live-load".into())
+                .spawn(move || {
+                    let m = ifa_voice::stt_model(&id).expect("from the catalog");
+                    match Streaming::new(m, &paths, threads()) {
+                        Ok(s) => *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, s)),
+                        Err(e) => log::warn!("live dictation model {id} not loaded: {e}"),
+                    }
+                    loading.store(false, std::sync::atomic::Ordering::Release);
+                });
+            if spawned.is_err() {
+                self.loading
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
+            None
         }
         fn end(&self) -> Receiver<Result<Vec<f32>, VoiceError>> {
             match self.hub() {
@@ -636,25 +962,21 @@ mod app_deps {
                 .or(Some(front.name))
                 .filter(|s| !s.is_empty())
         }
-        fn paste(&self, text: String) -> PasteOutcome {
+        fn paste(&self, text: &str) -> PasteOutcome {
             self.paste.paste(text, PasteOpts::default())
         }
         fn copy(&self, text: &str) -> Result<(), String> {
             self.paste.copy(text)
         }
-        fn polish(
-            &self,
-            text: &str,
-            lang: &str,
-            app: Option<&str>,
-            deadline: Duration,
-        ) -> Option<String> {
+        fn polish(&self, req: &PolishRequest<'_>, deadline: Duration) -> Option<String> {
             let supervisor = self.app.try_state::<Supervisor>()?;
-            let params = json!({ "text": text, "lang": lang, "app": app, "style": "polished" });
-            let call = supervisor.call("dictation.polish", params);
+            let call = supervisor.call("dictation.polish", req.params());
             let r = tauri::async_runtime::block_on(tokio::time::timeout(deadline, call));
             match r {
-                Ok(Ok(v)) => v.get("text").and_then(Value::as_str).map(str::to_owned),
+                Ok(Ok(v)) if v.get("fallback") == Some(&Value::Bool(false)) => {
+                    v.get("text").and_then(Value::as_str).map(str::to_owned)
+                }
+                Ok(Ok(_)) => None,
                 Ok(Err(e)) => {
                     log::info!("dictation clean-up failed: {e}");
                     None
@@ -665,13 +987,17 @@ mod app_deps {
                 }
             }
         }
-        fn record_stats(&self, words: u64, seconds: f64) {
+        fn record_stats(&self, words: u64, seconds: f64, app: Option<&str>) {
             let Some(path) = &self.stats else { return };
             let _one = self.stats_lock.lock().unwrap_or_else(|e| e.into_inner());
             // A corrupt file is left alone (never overwritten blindly).
             match Stats::load(path) {
                 Ok(mut stats) => {
-                    stats.record(words, seconds, &local_day(crate::system_events::now_ms()));
+                    let day = local_day(crate::system_events::now_ms());
+                    stats.record(words, seconds, &day);
+                    if let Some(app) = app {
+                        stats.record_app(words, &day, app);
+                    }
                     if let Err(e) = stats.save(path) {
                         log::warn!("dictation stats not saved: {e}");
                     }
@@ -707,26 +1033,79 @@ mod app_deps {
         }
     }
 
-    /// Parakeet when its four files are there, else the first verified whisper; each loaded on
-    /// the first dictation and freed after [`IDLE_UNLOAD`].
+    /// The model chosen in « Transcription » when installed, else Parakeet from the pack, else the
+    /// first verified whisper ([`pick_asr`]); each loaded on the first dictation and freed after
+    /// [`IDLE_UNLOAD`]. A chosen model that fails to load falls back the same way.
     pub struct AppAsr {
         paths: ModelPaths,
+        library: Option<(String, Box<dyn TimedTranscriber>)>,
         parakeet: Option<Parakeet>,
         whisper: Option<Stt>,
     }
 
+    fn models_paths(app: &AppHandle) -> ModelPaths {
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map(|d| crate::voice::models_dir(&d))
+            .unwrap_or_default();
+        ModelPaths { dir }
+    }
+
+    /// (Apple Silicon, physical cores), read once.
+    fn hardware() -> (bool, u32) {
+        static HW: std::sync::OnceLock<(bool, u32)> = std::sync::OnceLock::new();
+        *HW.get_or_init(|| {
+            let hw = ifa_platform::default_hardware().probe();
+            (hw.apple_silicon, hw.physical_cores)
+        })
+    }
+
+    fn lang_of(lang: &str) -> Lang {
+        match lang {
+            "en" => Lang::En,
+            "fr" => Lang::Fr,
+            _ => Lang::Auto,
+        }
+    }
+
+    struct Live(StreamingSession);
+
+    impl LiveText for Live {
+        fn push(&mut self, pcm: &[f32]) -> String {
+            self.0.push(pcm)
+        }
+    }
+
     impl AppAsr {
         pub fn new(app: &AppHandle) -> Self {
-            let dir = app
-                .path()
-                .app_data_dir()
-                .map(|d| crate::voice::models_dir(&d))
-                .unwrap_or_default();
             Self {
-                paths: ModelPaths { dir },
+                paths: models_paths(app),
+                library: None,
                 parakeet: None,
                 whisper: None,
             }
+        }
+
+        fn fallback(&mut self, pcm: &[f32], lang: Lang) -> Result<Vec<TimedWord>, VoiceError> {
+            let pack = self.paths.parakeet().iter().all(|p| p.is_file());
+            if pick_asr(None, &|_| false, pack) == AsrPick::Pack {
+                let paths = &self.paths;
+                return self
+                    .parakeet
+                    .get_or_insert_with(|| Parakeet::new(paths, threads()))
+                    .transcribe_timed(pcm, lang);
+            }
+            if self.whisper.is_none() {
+                let size = *verified_whispers(&self.paths)?
+                    .first()
+                    .ok_or_else(|| VoiceError::Stt("aucun modèle whisper".into()))?;
+                self.whisper = Some(Stt::new(&self.paths, size, threads()));
+            }
+            self.whisper
+                .as_mut()
+                .expect("set above")
+                .transcribe_timed(pcm, lang)
         }
     }
 
@@ -737,43 +1116,46 @@ mod app_deps {
     }
 
     impl Recognizer for AppAsr {
-        fn text(&mut self, pcm: &[f32], lang: &str) -> Result<String, String> {
-            let present = self.paths.parakeet().iter().all(|p| p.is_file());
-            let available: &[AsrModel] = if present {
-                &[AsrModel::ParakeetV3]
-            } else {
-                &[]
-            };
-            let lang = match lang {
-                "en" => Lang::En,
-                "fr" => Lang::Fr,
-                _ => Lang::Auto,
-            };
-            let words = if default_asr(false, 0, available) == AsrModel::ParakeetV3 {
-                let paths = &self.paths;
-                self.parakeet
-                    .get_or_insert_with(|| Parakeet::new(paths, threads()))
-                    .transcribe_timed(pcm, lang)
-            } else {
-                if self.whisper.is_none() {
-                    let size = verified_whispers(&self.paths).map_err(|e| e.to_string())?[0];
-                    self.whisper = Some(Stt::new(&self.paths, size, threads()));
+        fn text(&mut self, pcm: &[f32], lang: &str, model: Option<&str>) -> Result<String, String> {
+            let lang = lang_of(lang);
+            let paths = self.paths.clone();
+            let installed = |m: &ifa_voice::SttModel| m.paths(&paths).iter().all(|p| p.is_file());
+            let mut words = None;
+            if let AsrPick::Library(id) = pick_asr(model, &installed, false) {
+                if self.library.as_ref().is_none_or(|(have, _)| have != id) {
+                    let m = ifa_voice::stt_model(id).expect("picked from the catalog");
+                    self.library = Some((id.to_owned(), timed_transcriber(m, &paths, threads())));
                 }
-                self.whisper
-                    .as_mut()
-                    .expect("set above")
-                    .transcribe_timed(pcm, lang)
+                let (_, asr) = self.library.as_mut().expect("set above");
+                match asr.transcribe_timed(pcm, lang) {
+                    Ok(w) => words = Some(w),
+                    Err(e) => {
+                        log::warn!("dictation model {id} unusable, default model used: {e}");
+                        self.library = None;
+                    }
+                }
             }
-            .map_err(|e| e.to_string())?;
-            Ok(words
+            let mut words = match words {
+                Some(w) => w,
+                None => self.fallback(pcm, lang).map_err(|e| e.to_string())?,
+            };
+            let text = words
                 .iter()
                 .map(|w| w.text.trim())
                 .filter(|w| !w.is_empty())
                 .collect::<Vec<_>>()
-                .join(" "))
+                .join(" ");
+            // The caller keeps the text zeroized; the words are wiped here.
+            for w in &mut words {
+                zeroize::Zeroize::zeroize(&mut w.text);
+            }
+            Ok(text)
         }
 
         fn unload_if_idle(&mut self, idle: Duration) {
+            if let Some((_, l)) = &mut self.library {
+                l.unload_if_idle(idle);
+            }
             if let Some(p) = &mut self.parakeet {
                 p.unload_if_idle(idle);
             }

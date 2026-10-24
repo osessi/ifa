@@ -55,7 +55,14 @@ pub struct DayStats {
     pub words: u64,
     pub seconds: f64,
     pub dictations: u64,
+    /// Words per app dictated into (bundle id or exe name), at most [`APPS_PER_DAY_MAX`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub apps: BTreeMap<String, u64>,
 }
+
+/// Apps kept per day; words into more apps still count in the day's total.
+pub const APPS_PER_DAY_MAX: usize = 50;
+const APP_ID_MAX: usize = 128;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Totals {
@@ -84,6 +91,37 @@ impl Stats {
             0.0
         };
         d.dictations += 1;
+    }
+
+    /// Counts `words` dictated into `app` on `day` (after [`Stats::record`] of the same dictation).
+    pub fn record_app(&mut self, words: u64, day: &str, app: &str) {
+        let app = app.trim();
+        if words == 0
+            || app.is_empty()
+            || app.chars().count() > APP_ID_MAX
+            || Day::parse(day).is_none()
+        {
+            return;
+        }
+        let apps = &mut self.days.entry(day.to_string()).or_default().apps;
+        if apps.len() < APPS_PER_DAY_MAX || apps.contains_key(app) {
+            *apps.entry(app.to_string()).or_default() += words;
+        }
+    }
+
+    /// The `n` apps with the most words over every day, most first (ties by name).
+    pub fn top_apps(&self, n: usize) -> Vec<(String, u64)> {
+        let mut all: BTreeMap<&str, u64> = BTreeMap::new();
+        for d in self.days.values() {
+            for (app, w) in &d.apps {
+                *all.entry(app).or_default() += w;
+            }
+        }
+        let mut list: Vec<(String, u64)> =
+            all.into_iter().map(|(a, w)| (a.to_string(), w)).collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        list.truncate(n);
+        list
     }
 
     /// Sums over every day, or from `from` ("YYYY-MM-DD", included) on.

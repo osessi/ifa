@@ -11,7 +11,9 @@ struct Calls {
     pastes: Vec<String>,
     copies: Vec<String>,
     polished: usize,
-    stats: Vec<(u64, f64)>,
+    /// The params of each clean-up request.
+    polish_params: Vec<Value>,
+    stats: Vec<(u64, f64, Option<String>)>,
     repaste: Vec<bool>,
 }
 
@@ -23,6 +25,21 @@ struct FakeDeps {
     outcome: PasteOutcome,
     /// The brain's answer; `None`: late (past the deadline) or failed.
     polish: Option<String>,
+    /// Frames the live sink gets at `begin`.
+    live_frames: Mutex<Vec<Vec<f32>>>,
+    /// The live sink while « recording ».
+    live_sink: Mutex<Option<Sender<Vec<f32>>>>,
+}
+
+/// A live recogniser that hears one word per frame.
+struct Words(Vec<&'static str>);
+
+impl LiveText for Words {
+    fn push(&mut self, _: &[f32]) -> String {
+        const SAID: [&str; 3] = ["bonjour", "Awa", "Koffi"];
+        self.0.push(SAID[self.0.len() % 3]);
+        self.0.join(" ")
+    }
 }
 
 impl Default for FakeDeps {
@@ -34,6 +51,8 @@ impl Default for FakeDeps {
             app: Mutex::new(Some("com.apple.TextEdit".into())),
             outcome: PasteOutcome::Pasted { read_ms: 5 },
             polish: None,
+            live_frames: Mutex::default(),
+            live_sink: Mutex::default(),
         }
     }
 }
@@ -45,9 +64,19 @@ impl FakeDeps {
 }
 
 impl Deps for FakeDeps {
-    fn begin(&self) -> Result<(), DictationRefused> {
+    fn begin(&self, live: Option<Sender<Vec<f32>>>) -> Result<(), DictationRefused> {
         self.calls().begun += 1;
+        if let (Some(live), Ok(())) = (live, &self.begin) {
+            // The recording's frames, then the sink dropped (as the engine does at the end).
+            for frame in self.live_frames.lock().unwrap().drain(..) {
+                live.send(frame).unwrap();
+            }
+            *self.live_sink.lock().unwrap() = Some(live);
+        }
         self.begin.clone()
+    }
+    fn live(&self, model: Option<&str>, _: &str) -> Option<Box<dyn LiveText>> {
+        (model == Some("streaming")).then(|| Box::new(Words(Vec::new())) as Box<dyn LiveText>)
     }
     fn end(&self) -> Receiver<Result<Vec<f32>, VoiceError>> {
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -66,21 +95,25 @@ impl Deps for FakeDeps {
     fn front_app(&self) -> Option<String> {
         self.app.lock().unwrap().clone()
     }
-    fn paste(&self, text: String) -> PasteOutcome {
-        self.calls().pastes.push(text);
+    fn paste(&self, text: &str) -> PasteOutcome {
+        self.calls().pastes.push(text.into());
         self.outcome.clone()
     }
     fn copy(&self, text: &str) -> Result<(), String> {
         self.calls().copies.push(text.into());
         Ok(())
     }
-    fn polish(&self, _: &str, _: &str, _: Option<&str>, deadline: Duration) -> Option<String> {
+    fn polish(&self, req: &PolishRequest<'_>, deadline: Duration) -> Option<String> {
         assert_eq!(deadline, POLISH_DEADLINE);
-        self.calls().polished += 1;
+        let mut c = self.calls();
+        c.polished += 1;
+        c.polish_params.push(req.params());
         self.polish.clone()
     }
-    fn record_stats(&self, words: u64, seconds: f64) {
-        self.calls().stats.push((words, seconds));
+    fn record_stats(&self, words: u64, seconds: f64, app: Option<&str>) {
+        self.calls()
+            .stats
+            .push((words, seconds, app.map(str::to_owned)));
     }
     fn set_repaste(&self, on: bool) {
         self.calls().repaste.push(on);
@@ -93,7 +126,7 @@ struct FakeAsr {
 }
 
 impl Recognizer for FakeAsr {
-    fn text(&mut self, _: &[f32], _: &str) -> Result<String, String> {
+    fn text(&mut self, _: &[f32], _: &str, _: Option<&str>) -> Result<String, String> {
         *self.calls.lock().unwrap() += 1;
         Ok(self.text.clone())
     }
@@ -159,7 +192,7 @@ fn hold_release_pastes_rules_applied() {
     assert_eq!(c.pastes, ["Je pense que c'est bon"]);
     assert_eq!(c.earcons, [Earcon::Listen]);
     // Counts only: 5 words over 1 s of audio.
-    assert_eq!(c.stats, [(5, 1.0)]);
+    assert_eq!(c.stats, [(5, 1.0, Some("com.apple.TextEdit".into()))]);
     assert_eq!(c.polished, 0);
     drop(c);
     assert_eq!(phases(&deps), ["listening", "transcribing", "end"]);
@@ -266,7 +299,7 @@ fn polish_timeout_falls_back() {
         &mut asr,
         &polished_cfg(),
         &pcm,
-        Some("com.apple.mail"),
+        Some("com.apple.TextEdit"),
     );
     assert_eq!(
         text.map(|t| t.pasted.to_string()).as_deref(),
@@ -289,7 +322,7 @@ fn polish_in_time_is_pasted() {
         &mut asr,
         &polished_cfg(),
         &pcm,
-        Some("com.apple.mail"),
+        Some("com.apple.TextEdit"),
     );
     assert_eq!(deps.calls().pastes, ["Bonjour Awa,"]);
 }
@@ -314,6 +347,7 @@ fn as_is_never_calls_brain() {
         app: "com.openai.chat".into(),
         style: Style::Verbatim,
     }];
+    *deps.app.lock().unwrap() = Some("com.openai.chat".into());
     finish(&deps, &mut a, &cfg, &pcm, Some("com.openai.chat"));
     assert_eq!(deps.calls().polished, 0);
     assert_eq!(deps.calls().pastes, ["euh bonjour"]);
@@ -329,6 +363,7 @@ fn terminal_never_polished_into_multiline_enter() {
         body: "Bonne journée,\nAwa\n".into(),
     }];
     let pcm = vec![0.1; SAMPLE_RATE as usize];
+    *deps.app.lock().unwrap() = Some("com.googlecode.iterm2".into());
     finish(&deps, &mut a, &cfg, &pcm, Some("com.googlecode.iterm2"));
     assert_eq!(deps.calls().polished, 0);
     let pasted = deps.calls().pastes.clone();
@@ -463,4 +498,282 @@ fn mic_not_allowed_says_where_to_allow_it() {
         bands[0]["data"],
         json!({ "phase": "error", "reason": "micPermission" })
     );
+}
+
+#[test]
+fn natural_style_and_modes_go_to_the_brain_when_allowed() {
+    let pcm = vec![0.1; SAMPLE_RATE as usize];
+    // « Naturel » too (self-corrections), with the mode and the style.
+    let deps = FakeDeps {
+        polish: Some("Bonjour Awa.".into()),
+        ..FakeDeps::default()
+    };
+    let (mut a, _) = asr("euh bonjour Awa");
+    let cfg = DictationConfig {
+        polish: true,
+        ..DictationConfig::default()
+    };
+    finish(&deps, &mut a, &cfg, &pcm, Some("com.apple.TextEdit"));
+    assert_eq!(deps.calls().pastes, ["Bonjour Awa."]);
+    assert_eq!(
+        deps.calls().polish_params,
+        [
+            json!({ "text": "Bonjour Awa", "lang": "fr", "app": "com.apple.TextEdit",
+            "style": "natural", "mode": "polish" })
+        ]
+    );
+    // A translation carries its target; a prompt does not.
+    let deps = FakeDeps::default();
+    let (mut a, _) = asr("bonjour");
+    let cfg = DictationConfig::from_setting(&json!({
+        "polish": true, "mode": "translate", "targetLang": "pt-BR",
+        "rules": { "defaultStyle": "polished" }
+    }));
+    finish(&deps, &mut a, &cfg, &pcm, None);
+    let p = deps.calls().polish_params[0].clone();
+    assert_eq!(
+        (
+            p["mode"].clone(),
+            p["targetLang"].clone(),
+            p["style"].clone()
+        ),
+        (json!("translate"), json!("pt-BR"), json!("polished"))
+    );
+    let deps = FakeDeps::default();
+    let (mut a, _) = asr("bonjour");
+    let cfg = DictationConfig::from_setting(
+        &json!({ "polish": true, "mode": "prompt", "targetLang": "de" }),
+    );
+    finish(&deps, &mut a, &cfg, &pcm, None);
+    let p = deps.calls().polish_params[0].clone();
+    assert_eq!(p["mode"], "prompt");
+    assert!(p.get("targetLang").is_none());
+    // The brain gave it back as is (`None`): the rules' text is pasted.
+    assert_eq!(deps.calls().pastes, ["Bonjour"]);
+}
+
+#[test]
+fn chosen_model_falls_back_to_the_pack_then_whisper() {
+    let some = ifa_voice::stt_models()
+        .iter()
+        .find(|m| m.runtime_available())
+        .expect("a model this build runs");
+    let id = some.id.as_str();
+    let installed = |m: &ifa_voice::SttModel| m.id == id;
+    let missing = |_: &ifa_voice::SttModel| false;
+    assert_eq!(pick_asr(Some(id), &installed, true), AsrPick::Library(id));
+    // Chosen but not downloaded: the pack's Parakeet, else whisper.
+    assert_eq!(pick_asr(Some(id), &missing, true), AsrPick::Pack);
+    assert_eq!(pick_asr(Some(id), &missing, false), AsrPick::Whisper);
+    // Unknown id or none chosen: the same fallbacks.
+    assert_eq!(pick_asr(Some("nope"), &installed, false), AsrPick::Whisper);
+    assert_eq!(pick_asr(None, &installed, true), AsrPick::Pack);
+    // The chosen model reaches the recogniser.
+    let cfg = DictationConfig {
+        model: Some(id.into()),
+        ..DictationConfig::default()
+    };
+    struct Seen(Arc<Mutex<Option<String>>>);
+    impl Recognizer for Seen {
+        fn text(&mut self, _: &[f32], _: &str, model: Option<&str>) -> Result<String, String> {
+            *self.0.lock().unwrap() = model.map(str::to_owned);
+            Ok("bonjour".into())
+        }
+    }
+    let seen = Arc::new(Mutex::new(None));
+    finish(
+        &FakeDeps::default(),
+        &mut Seen(seen.clone()),
+        &cfg,
+        &[0.1; SAMPLE_RATE as usize],
+        None,
+    );
+    assert_eq!(seen.lock().unwrap().as_deref(), Some(id));
+    // `dictation.config` never sets the model (its own setting).
+    assert_eq!(
+        DictationConfig::from_setting(&json!({ "model": "x" })).model,
+        None
+    );
+}
+
+#[test]
+fn stats_summary_is_numbers_only() {
+    let mut stats = Stats::default();
+    stats.record(90, 60.0, "2026-10-23");
+    stats.record_app(90, "2026-10-23", "com.apple.mail");
+    stats.record(45, 30.0, "2026-10-24");
+    stats.record_app(45, "2026-10-24", "com.tinyspeck.slackmacgap");
+    let s = summary(&stats, "2026-10-24");
+    assert_eq!(
+        (
+            s.words,
+            s.dictations,
+            s.words_per_minute,
+            s.streak,
+            s.today_words
+        ),
+        (135, 2, 90, 2, 45)
+    );
+    assert!((s.minutes_saved - 1.5).abs() < 1e-9);
+    assert_eq!(s.top_apps[0], ("com.apple.mail".to_string(), 90));
+    let json = serde_json::to_value(&s).unwrap();
+    assert_eq!(json["wordsPerMinute"], 90);
+}
+
+#[test]
+fn live_text_only_from_a_streaming_model_on_a_fast_machine() {
+    let streaming = ifa_voice::stt_models()
+        .iter()
+        .find(|m| m.kind == ifa_voice::SttKind::StreamingTransducer)
+        .expect("a streaming model in the catalog");
+    let offline = ifa_voice::stt_model("parakeet_tdt_v3").unwrap();
+    assert!(live_allowed(streaming, true, 4));
+    assert!(live_allowed(streaming, false, 8));
+    assert!(
+        !live_allowed(streaming, false, 4),
+        "small Intel Mac: text at the end only"
+    );
+    assert!(!live_allowed(offline, true, 16));
+}
+
+#[test]
+fn live_text_reaches_the_band_while_recording_only() {
+    let deps = Arc::new(FakeDeps::default());
+    *deps.live_frames.lock().unwrap() = vec![vec![0.1; 512]];
+    let (mut s, _) = session(&deps, "bonjour Awa");
+    s.set_config(DictationConfig {
+        model: Some("streaming".into()),
+        ..DictationConfig::default()
+    });
+    let t0 = Instant::now();
+    s.key(KeyEv::Down, t0);
+    s.tick(t0 + Duration::from_millis(400));
+    assert!(eventually(|| deps
+        .calls()
+        .bands
+        .iter()
+        .any(|b| b["data"]["preview"] == "bonjour")));
+    // Key up: the sink is closed for the band, later frames show nothing.
+    s.key(KeyEv::Up, t0 + Duration::from_millis(900));
+    let sink = deps.live_sink.lock().unwrap().take().unwrap();
+    std::thread::sleep(LIVE_EVERY);
+    let _ = sink.send(vec![0.1; 512]);
+    drop(sink);
+    assert!(eventually(|| deps.calls().pastes.len() == 1));
+    std::thread::sleep(Duration::from_millis(50));
+    let previews: Vec<Value> = deps
+        .calls()
+        .bands
+        .iter()
+        .filter_map(|b| b["data"].get("preview").cloned())
+        .collect();
+    assert_eq!(previews, [json!("bonjour")]);
+    // Without a streaming model: no sink at all.
+    let deps = Arc::new(FakeDeps::default());
+    let (mut s, _) = session(&deps, "bonjour");
+    hold_and_release(&mut s);
+    assert!(eventually(|| deps.calls().pastes.len() == 1));
+    assert!(deps.live_sink.lock().unwrap().is_none());
+    // The band gets the end of a long text only.
+    let long = "mot ".repeat(100);
+    assert_eq!(
+        live_event(&long)["data"]["preview"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        LIVE_CHARS
+    );
+}
+
+#[test]
+fn app_switched_during_transcription_is_never_multiline_in_a_terminal() {
+    let mut cfg = DictationConfig::default();
+    cfg.rules.snippets = vec![Snippet {
+        cue: "ma signature".into(),
+        body: "Bonne journée,\nAwa".into(),
+    }];
+    let pcm = vec![0.1; SAMPLE_RATE as usize];
+    // Released in Notes, Terminal in front once transcribed.
+    let deps = FakeDeps::default();
+    *deps.app.lock().unwrap() = Some("com.apple.Terminal".into());
+    let (mut a, _) = asr("ma signature");
+    let last = finish(&deps, &mut a, &cfg, &pcm, Some("com.apple.Notes")).unwrap();
+    assert_eq!(deps.calls().pastes, ["Bonne journée, Awa"]);
+    assert_eq!(*last.pasted, "Bonne journée, Awa");
+    assert_eq!(
+        deps.calls().stats[0].2.as_deref(),
+        Some("com.apple.Terminal")
+    );
+    // Same app: shaped once, as released.
+    let deps = FakeDeps::default();
+    let (mut a, _) = asr("ma signature");
+    finish(&deps, &mut a, &cfg, &pcm, Some("com.apple.TextEdit"));
+    assert_eq!(deps.calls().pastes, ["Bonne journée,\nAwa"]);
+}
+
+#[test]
+fn dictation_without_release_ends_at_the_cap() {
+    let deps = Arc::new(FakeDeps::default());
+    let (mut s, _) = session(&deps, "bonjour");
+    let t0 = Instant::now();
+    s.key(KeyEv::Down, t0);
+    s.tick(t0 + Duration::from_millis(200));
+    assert_eq!(deps.calls().begun, 1);
+    assert!(s
+        .deadline()
+        .is_some_and(|d| d <= Instant::now() + DICTATION_MAX));
+    s.tick(Instant::now() + DICTATION_MAX / 2);
+    assert!(deps.calls().pastes.is_empty());
+    let cap = Instant::now() + DICTATION_MAX;
+    s.tick(cap);
+    // Ended as if released: transcribed and pasted, the key machine ready again.
+    assert!(eventually(|| deps.calls().pastes == ["Bonjour"]));
+    s.key(KeyEv::Up, cap + Duration::from_millis(10));
+    assert_eq!(deps.calls().pastes.len(), 1);
+}
+
+#[test]
+fn key_change_while_recording_cancels() {
+    let deps = Arc::new(FakeDeps::default());
+    let (mut s, _) = session(&deps, "bonjour");
+    let t0 = Instant::now();
+    s.key(KeyEv::Down, t0);
+    s.tick(t0 + Duration::from_millis(200));
+    let other = if DictKey::default_for_os() == DictKey::RightCtrl {
+        DictKey::RightOption
+    } else {
+        DictKey::RightCtrl
+    };
+    s.set_config(DictationConfig {
+        key: other,
+        ..DictationConfig::default()
+    });
+    assert_eq!(
+        deps.calls().cancelled,
+        1,
+        "the old key's release never comes"
+    );
+    // The same key again (another setting saved): nothing cancelled.
+    s.key(KeyEv::Down, t0 + Duration::from_secs(1));
+    s.tick(t0 + Duration::from_millis(1200));
+    s.set_config(DictationConfig {
+        key: other,
+        lang: "en".into(),
+        ..DictationConfig::default()
+    });
+    assert_eq!(deps.calls().cancelled, 1);
+}
+
+#[test]
+fn last_text_expires() {
+    let deps = Arc::new(FakeDeps::default());
+    let (mut s, _) = session(&deps, "bonjour");
+    hold_and_release(&mut s);
+    assert!(eventually(|| deps.calls().repaste == [true]));
+    let expiry = s.deadline().expect("the last text's expiry");
+    s.tick(expiry);
+    assert_eq!(deps.calls().repaste, [true, false]);
+    s.repaste_last();
+    assert_eq!(deps.calls().pastes.len(), 1, "nothing left to re-paste");
 }

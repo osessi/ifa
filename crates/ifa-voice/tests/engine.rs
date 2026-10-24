@@ -4075,3 +4075,26 @@ fn dictation_is_refused_without_a_voiceprint() {
     assert!(engine.dictation_end().recv_timeout(WAIT).unwrap().is_err());
     engine.shutdown();
 }
+
+#[test]
+fn dictation_live_sink_gets_the_kept_frames() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let (tx, rx) = unbounded();
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(ChannelSource(rx)),
+        fake_deps(Fakes::default(), &calls),
+        events.sink(),
+    );
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    let (live_tx, live_rx) = crossbeam_channel::bounded(1024);
+    engine.dictation_begin_live(live_tx).unwrap();
+    let frames = frames_of(&wav_pcm("owner_ifa_cmd_1.wav"));
+    send_frames(&tx, &frames);
+    std::thread::sleep(Duration::from_millis(300));
+    let pcm = engine.dictation_end().recv_timeout(WAIT).unwrap().unwrap();
+    engine.shutdown();
+    let live: Vec<f32> = live_rx.try_iter().flatten().collect();
+    assert_eq!(live, pcm, "the live sink sees exactly what is kept");
+}

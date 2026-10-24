@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use ifa_dictation::stats::{minutes_saved, streak, word_count, words_per_minute, Stats};
+use ifa_dictation::stats::{
+    minutes_saved, streak, word_count, words_per_minute, Stats, APPS_PER_DAY_MAX,
+};
 
 fn set(keys: &[&str]) -> HashSet<String> {
     keys.iter().map(|s| s.to_string()).collect()
@@ -111,4 +113,34 @@ fn corrupt_stats_file_is_an_error_not_a_reset() {
     let path = dir.path().join("dictation-stats.json");
     std::fs::write(&path, "{not json").unwrap();
     assert!(Stats::load(&path).is_err());
+}
+
+#[test]
+fn apps_counted_bounded_and_ranked() {
+    let mut s = Stats::default();
+    s.record_app(10, "2026-10-13", "com.apple.mail");
+    s.record_app(30, "2026-10-14", "com.tinyspeck.slackmacgap");
+    s.record_app(15, "2026-10-14", "com.apple.mail");
+    s.record_app(5, "2026-10-14", "");
+    s.record_app(0, "2026-10-14", "notes.exe");
+    s.record_app(5, "bad day", "notes.exe");
+    s.record_app(5, "2026-10-14", &"x".repeat(200));
+    assert_eq!(
+        s.top_apps(5),
+        vec![
+            ("com.tinyspeck.slackmacgap".to_string(), 30),
+            ("com.apple.mail".to_string(), 25)
+        ]
+    );
+    assert_eq!(s.top_apps(1).len(), 1);
+    for i in 0..(APPS_PER_DAY_MAX + 10) {
+        s.record_app(1, "2026-10-15", &format!("app{i}.exe"));
+    }
+    assert_eq!(s.days["2026-10-15"].apps.len(), APPS_PER_DAY_MAX);
+    // Older files without apps still load.
+    let old: Stats = serde_json::from_str(
+        r#"{"days":{"2026-10-13":{"words":12,"seconds":6.0,"dictations":1}}}"#,
+    )
+    .unwrap();
+    assert!(old.top_apps(5).is_empty());
 }

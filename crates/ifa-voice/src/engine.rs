@@ -416,7 +416,8 @@ enum Command {
     StopSpeaking,
     PushToTalk(bool),
     Listen,
-    DictationBegin,
+    /// With a live sink: each kept frame is also sent there (dropped when it is full).
+    DictationBegin(Option<Sender<Vec<f32>>>),
     /// When the owner ended it, and where its audio goes.
     DictationEnd(Instant, DictationReply),
     DictationCancel,
@@ -530,8 +531,18 @@ impl VoiceEngine {
     /// from now until [`dictation_end`](Self::dictation_end), without wake word, voiceprint or
     /// command. Never blocks. `Err` only when the engine has stopped.
     pub fn dictation_begin(&self) -> Result<(), VoiceError> {
+        self.begin_dictation(None)
+    }
+
+    /// [`dictation_begin`](Self::dictation_begin), each kept frame also sent to `live` as it is
+    /// captured (live text); a full sink drops frames, never the recording.
+    pub fn dictation_begin_live(&self, live: Sender<Vec<f32>>) -> Result<(), VoiceError> {
+        self.begin_dictation(Some(live))
+    }
+
+    fn begin_dictation(&self, live: Option<Sender<Vec<f32>>>) -> Result<(), VoiceError> {
         self.commands
-            .send(Command::DictationBegin)
+            .send(Command::DictationBegin(live))
             .map_err(|_| VoiceError::Audio("moteur vocal arrêté".into()))
     }
 
@@ -906,6 +917,8 @@ struct Dictation {
     meter_energy: f32,
     /// Ended by the owner at this capture time; frames captured until then are still kept.
     end: Option<(Instant, DictationReply)>,
+    /// Live text: every kept frame, as captured.
+    live: Option<Sender<Vec<f32>>>,
 }
 
 impl Core {
@@ -1158,7 +1171,7 @@ impl Core {
                     self.finish_push_to_talk(ptt, false);
                 }
             }
-            Command::DictationBegin => self.dictation_begin(),
+            Command::DictationBegin(live) => self.dictation_begin(live),
             Command::DictationEnd(at, reply) => {
                 let caught_up = self.last_frame_at.is_some_and(|t| t >= at);
                 match &mut self.dictation {
@@ -1355,7 +1368,7 @@ impl Core {
     /// Starts recording a dictation: the owner's key press is the act, so no wake word and no
     /// voiceprint; nothing recorded reaches the wake detector or a command. Ifa's speech is cut
     /// and an open follow-up window or segment dropped.
-    fn dictation_begin(&mut self) {
+    fn dictation_begin(&mut self, live: Option<Sender<Vec<f32>>>) {
         // The previous one, ended but still waiting for its last frames, is handed over first.
         if self.dictation.as_ref().is_some_and(|d| d.end.is_some()) {
             self.finish_dictation(None);
@@ -1363,6 +1376,7 @@ impl Core {
         let failed = self.deaf() || self.print.is_none() || self.ptt.is_some();
         self.dictation = Some(Dictation {
             failed,
+            live,
             ..Dictation::default()
         });
         if failed {
@@ -1414,6 +1428,9 @@ impl Core {
         }
         if d.pcm.len() + clean.len() <= DICTATION_MAX_SAMPLES {
             d.pcm.extend_from_slice(clean);
+            if let Some(live) = &d.live {
+                let _ = live.try_send(clean.to_vec());
+            }
         }
         d.meter_energy += energy(clean);
         d.meter_frames += 1;

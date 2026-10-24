@@ -472,7 +472,7 @@ fn pastes_are_serialised() {
     let threads: Vec<_> = (0..4)
         .map(|_| {
             let q = queue.clone();
-            std::thread::spawn(move || q.paste(TEXT.to_string(), opts()))
+            std::thread::spawn(move || q.paste(TEXT, opts()))
         })
         .collect();
     for t in threads {

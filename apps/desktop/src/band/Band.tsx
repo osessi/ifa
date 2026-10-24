@@ -7,7 +7,7 @@ import { fmt } from '../i18n/format';
 import { Button } from '../ui/Button';
 import { Icon, type IconName } from '../ui/Icon';
 import { PlainText } from '../ui/PlainText';
-import { INITIAL_BAND, dictationSays, next, nextDeadline, parseBandEvent, visible, type BandItem, type BandKind, type BandModel, type BandState } from './fsm';
+import { INITIAL_BAND, PREVIEW_MAX, dictationSays, next, nextDeadline, parseBandEvent, visible, type BandItem, type BandKind, type BandModel, type BandState } from './fsm';
 import { COMPACT, bandSize, elapsed, initials, levelBars, type NotchSize } from './layout';
 import './band.css';
 
@@ -132,7 +132,13 @@ export function BandView({ state, model, now, notch, hover = false }: ViewProps)
                 <Icon name="mic" size={13} label={t.meeting.micOnly} />
               </span>
             )}
-            <span className="band-timer">{item.data.phase === 'transcribing' ? t.dictation.transcribing : elapsed(item.since, now)}</span>
+            {state === 'dictation' && item.data.preview && item.data.phase !== 'transcribing' ? (
+              <span className="band-preview">
+                <PlainText value={item.data.preview} max={PREVIEW_MAX} />
+              </span>
+            ) : (
+              <span className="band-timer">{item.data.phase === 'transcribing' ? t.dictation.transcribing : elapsed(item.since, now)}</span>
+            )}
             {state === 'meeting' && (
               <button type="button" className="band-icon-btn" aria-label={t.meeting.stop} title={t.meeting.stop} onClick={() => act('meeting', 'stop')}>
                 <span className="band-stop" aria-hidden="true" />

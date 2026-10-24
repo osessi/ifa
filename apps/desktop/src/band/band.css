@@ -146,6 +146,22 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Live dictation text: the end of what is said, cut on the left. */
+.band-preview {
+  max-width: 120px;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: rtl;
+  text-overflow: ellipsis;
+  color: var(--band-text);
+  font: var(--text-footnote);
+}
+
+.band-preview > * {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
 .band-mic-only {
   display: inline-grid;
   place-items: center;

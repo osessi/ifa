@@ -217,14 +217,26 @@ impl Clipboard for MacClipboard {
 pub(crate) struct MacKeys;
 
 /// A plain copy of `text` (the owner asked for it: no transient marks).
+/// The owner's « Copier »: a real copy, marked like a paste so clipboard managers neither keep
+/// nor show it (the text may have been refused by a password field).
 pub(crate) fn copy_text(text: &str) -> Result<(), String> {
-    let text = text.to_owned();
+    let text = zeroize::Zeroizing::new(text.to_owned());
     on_main(move || {
         let pb = general();
-        pb.clearContents();
-        pb.setString_forType(&NSString::from_str(&text), unsafe {
-            NSPasteboardTypeString
-        })
+        let mut types = vec![NSString::from_str("public.utf8-plain-text")];
+        types.extend(MARKERS.iter().map(|m| NSString::from_str(m)));
+        let types = NSArray::from_retained_slice(&types);
+        // SAFETY: no owner: every type is written now.
+        if unsafe { pb.declareTypes_owner(&types, None) } <= 0 {
+            return false;
+        }
+        let empty = NSData::new();
+        MARKERS
+            .iter()
+            .all(|m| pb.setData_forType(Some(&empty), &NSString::from_str(m)))
+            && pb.setString_forType(&NSString::from_str(&text), unsafe {
+                NSPasteboardTypeString
+            })
     })
     .filter(|ok| *ok)
     .map(|_| ())
