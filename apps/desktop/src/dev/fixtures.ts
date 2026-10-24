@@ -93,10 +93,6 @@ export const answers: Record<string, unknown> = {
   usage_summary: { rows: [] },
   models_local_library: { tier: 'cpu', detectedTier: 'cpu', freeBytes: 41e9, dir: '', models: [libEntry] },
   stt_list: { models: sttModels, chosen: { dictation: 'parakeet_tdt_v3', meetings: 'parakeet_tdt_v3' }, freeBytes: 41e9 },
-  dictation_stats: {
-    words: 12480, dictations: 312, wordsPerMinute: 138, minutesSaved: 184, streak: 6, todayWords: 420,
-    topApps: [['com.apple.mail', 6200], ['com.tinyspeck.slackmacgap', 3100], ['com.apple.Notes', 1400]],
-  },
   memory_stats: {
     episodes: 1, facts: 1, entities: 1, summaries: 1, pendingExtraction: 0, waitingLocal: 0, dbBytes: 1e6, storageHistory: [],
     embeddingState: 'ready', embeddingMode: 'hybrid', pressure: null,

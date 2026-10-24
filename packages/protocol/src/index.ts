@@ -11,4 +11,5 @@ export * from './daily.js';
 export * from './memory.js';
 export * from './modules.js';
 export * from './triggers.js';
+export * from './meetings.js';
 export * from './dictation.js';

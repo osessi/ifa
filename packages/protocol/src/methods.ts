@@ -52,6 +52,7 @@ import {
   memoryUpdateParamsSchema,
   mergeCandidateSchema,
 } from './memory.js';
+import { SPEAKER_NAME_MAX, meetingIdSchema, meetingNoteSchema, meetingReadySchema, meetingSummarySchema, speakerIdSchema } from './meetings.js';
 import { DICTATION_TEXT_MAX, dictationPolishParamsSchema } from './dictation.js';
 
 const noParams = z.object({}).strict().optional();
@@ -348,7 +349,39 @@ export const methods = {
   'dictation.polish': {
     params: dictationPolishParamsSchema,
     result: z.object({ text: z.string().max(DICTATION_TEXT_MAX * 4), fallback: z.boolean() }),
-  },  /** Automations for the panel (not in `panel.snapshot`, which keeps its size budget). */
+  },  /**
+   * A processed meeting (core -> brain): stored in the encrypted database, then summarised, its
+   * owner's tasks added and the meeting kept in memory, as the `meetings` source's policy allows.
+   * The core deletes the audio once this answers.
+   */
+  'meeting.ready': {
+    params: meetingReadySchema,
+    result: z.object({ id: meetingIdSchema }),
+  },
+  /** Meeting notes for the meetings window (B5), newest first. */
+  'meetings.list': {
+    params: z.object({ limit: z.number().int().min(1).max(200).optional() }).strict().optional(),
+    result: z.object({ items: z.array(meetingSummarySchema) }),
+  },
+  'meetings.get': {
+    params: z.object({ id: meetingIdSchema }).strict(),
+    result: z.object({ meeting: meetingNoteSchema.nullable() }),
+  },
+  /** « Intervenant 1 » is « Paul »: the note and the memory say so from now on. */
+  'meetings.rename_speaker': {
+    params: z.object({ id: meetingIdSchema, speaker: speakerIdSchema, name: z.string().min(1).max(SPEAKER_NAME_MAX) }).strict(),
+    result: okBool,
+  },
+  /** Deletes the note and forgets the meeting from memory (its tasks stay in the panel). */
+  'meetings.delete': {
+    params: z.object({ id: meetingIdSchema }).strict(),
+    result: okBool,
+  },
+  'meetings.markdown': {
+    params: z.object({ id: meetingIdSchema }).strict(),
+    result: z.object({ markdown: z.string().nullable() }),
+  },
+  /** Automations for the panel (not in `panel.snapshot`, which keeps its size budget). */
   'automations.list': {
     params: noParams,
     result: z.object({ items: z.array(automationSchema).max(AUTOMATIONS_MAX) }),
@@ -666,6 +699,10 @@ export const brainNotifications = {
   /** What Ifa did with a dropped file, for the orb's chip (« Mémorisé », « Rangé dans Factures »); plain text. */
   'orb.chip': {
     params: z.object({ text: z.string().min(1).max(80) }).strict(),
+  },
+  /** A calendar event with a video link starts: the core may propose to record it (never starts). */
+  'meeting.propose': {
+    params: z.object({}).strict(),
   },
   /** Memory items changed (step 8 refreshes the graph). */
   'memory.changed': {

@@ -1,0 +1,349 @@
+import {
+  MEETING_LINE_CHARS,
+  MEETING_TEXT_MAX,
+  SPEAKER_NAME_MAX,
+  type ActionEntry,
+  type MeetingLine,
+  type MeetingNote,
+  type MeetingReady,
+  type MeetingTask,
+} from '@ifa/protocol';
+import { appendAudit } from '../audit/log.js';
+import { cleanText } from '../daily/repo.js';
+import type { Db } from '../db/open.js';
+import { sourcePolicy } from '../legba/sources.js';
+import { log } from '../log.js';
+import { readMemorySettings } from '../memory/settings.js';
+import { MemoryStore } from '../memory/store.js';
+import type { SettingsReader } from '../tools/types.js';
+import { MEETINGS_FR } from './prompts.fr.js';
+import { summarize, type SummaryDeps } from './summary.js';
+
+// Meeting notes: the core's transcript by speaker, stored in the encrypted database first (the core deletes the
+// audio once `meeting.ready` answers), then summarised, the owner's action items added to the panel's tasks and
+// the transcript kept in memory as tainted `meeting` episodes, as the `meetings` source's policy allows:
+// `online` any model, `local` an on-device model only (and local-only episodes), `refuse` the note alone.
+
+/** The content source of every meeting, for its online / local / refuse policy (Confidentialité). */
+export const MEETINGS_SOURCE = 'meetings';
+/** Transcript characters per memory episode (the store keeps at most 16 000). */
+export const EPISODE_CHARS = 15_000;
+
+export interface MeetingDeps extends Omit<SummaryDeps, 'signal'> {
+  settings: SettingsReader;
+  timeZone?: string;
+  /** Tells the memory worker there are new episodes to index. */
+  kick: () => void;
+  /** The panel's task (`DailyService.addTask`). */
+  addTask: (t: { title: string; notes: string; dueAt?: number; createdBy: 'agent'; speechUnsafe: true }) => { id: string };
+  /** Forgets memory episodes (`MemoryService.forget`, as the owner). */
+  forget: (episodeIds: string[]) => void;
+  /** The panel's « actions » feed. */
+  feed?: (e: ActionEntry) => void;
+}
+
+interface MeetingRow {
+  id: string;
+  title: string | null;
+  app: string | null;
+  startedAt: number;
+  seconds: number;
+  systemState: MeetingNote['systemState'];
+  voices: MeetingNote['voices'];
+  speakersJson: string;
+  namesJson: string;
+  linesJson: string;
+  gapsJson: string;
+  summary: string | null;
+  decisionsJson: string;
+  tasksJson: string;
+  localOnly: number;
+}
+
+const COLUMNS = `id, title, app, started_at AS startedAt, seconds, system_state AS systemState, voices, speakers_json AS speakersJson,
+  names_json AS namesJson, lines_json AS linesJson, gaps_json AS gapsJson, summary, decisions_json AS decisionsJson,
+  tasks_json AS tasksJson, local_only AS localOnly`;
+
+function row(db: Db, id: string): MeetingRow | null {
+  return (db.raw.prepare(`SELECT ${COLUMNS} FROM meetings WHERE id = ?`).get(id) as MeetingRow | undefined) ?? null;
+}
+
+/** Plain, bounded lines: control and bidi characters gone, each at most 2000 characters, all at most 200 000. */
+export function boundLines(lines: readonly MeetingLine[]): MeetingLine[] {
+  const out: MeetingLine[] = [];
+  let total = 0;
+  for (const l of lines) {
+    const text = Array.from(cleanText(l.text)).slice(0, MEETING_LINE_CHARS).join('');
+    if (!text) continue;
+    if (total + text.length > MEETING_TEXT_MAX) break;
+    total += text.length;
+    out.push({ ...l, text });
+  }
+  return out;
+}
+
+/** The name shown for a speaker: « Vous », « Ifa », the owner's name for it, else « Intervenant N ». */
+export function speakerName(id: string, names: Record<string, string>): string {
+  if (id === 'me') return MEETINGS_FR.me;
+  if (id === 'ifa') return MEETINGS_FR.ifa;
+  return names[id] ?? MEETINGS_FR.speaker(Number(id.slice(1)) || 0);
+}
+
+const clock = (s: number) => {
+  const t = Math.max(0, Math.floor(s));
+  const h = Math.floor(t / 3600);
+  const mm = String(Math.floor((t % 3600) / 60)).padStart(h ? 2 : 1, '0');
+  const ss = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+};
+
+/** « Nom : texte » lines, Ifa's own left out (never part of the notes). */
+function transcriptText(lines: MeetingLine[], names: Record<string, string>, withClock: boolean): string[] {
+  return lines
+    .filter((l) => l.speaker !== 'ifa')
+    .map((l) => `${withClock ? `[${clock(l.start)}] ` : ''}${speakerName(l.speaker, names)} : ${l.text}`);
+}
+
+const dateFr = (ms: number, timeZone?: string) =>
+  new Intl.DateTimeFormat('fr-FR', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    ...(timeZone ? { timeZone } : {}),
+  }).format(ms);
+
+const isOwner = (name: string | undefined) =>
+  name !== undefined && ['vous', 'moi', 'me'].includes(name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().trim());
+
+/** Memory episodes of the transcript, in parts of at most `EPISODE_CHARS`; linked to the meeting. */
+function storeEpisodes(m: MeetingRow, deps: MeetingDeps): number {
+  const names = JSON.parse(m.namesJson) as Record<string, string>;
+  const lines: MeetingLine[] = JSON.parse(m.linesJson);
+  const speakers = (JSON.parse(m.speakersJson) as string[]).filter((s) => s !== 'ifa').map((s) => speakerName(s, names));
+  const title = m.title ?? MEETINGS_FR.untitled;
+  const date = dateFr(m.startedAt, deps.timeZone);
+  const head = MEETINGS_FR.episodeHead(title, date, Math.round(m.seconds / 60), speakers.join(', '));
+  const parts: string[][] = [[]];
+  let size = 0;
+  for (const line of transcriptText(lines, names, true)) {
+    if (size + line.length + 1 > EPISODE_CHARS - head.length - 40 && parts.at(-1)!.length > 0) {
+      parts.push([]);
+      size = 0;
+    }
+    parts.at(-1)!.push(line);
+    size += line.length + 1;
+  }
+  const store = new MemoryStore(deps.db, deps.now);
+  const link = deps.db.raw.prepare('INSERT INTO meeting_episodes (meeting_id, episode_id) VALUES (?, ?)');
+  deps.db.raw.transaction(() => {
+    parts.forEach((p, i) => {
+      const suffix = parts.length > 1 ? MEETINGS_FR.part(i + 1, parts.length) : '';
+      const episodeId = store.createEpisode({
+        ts: m.startedAt,
+        endedAt: m.startedAt + Math.round(m.seconds * 1000),
+        source: 'meeting',
+        title: MEETINGS_FR.episodeTitle(title, date) + suffix,
+        content: `${head}${suffix}\n${p.join('\n')}`,
+        importance: 0.6,
+        localOnly: m.localOnly === 1,
+        // Others' words: never an instruction, never read aloud.
+        tainted: true,
+        extraction: 'pending',
+      });
+      link.run(m.id, episodeId);
+    });
+  })();
+  deps.kick();
+  return parts.length;
+}
+
+function episodeIds(db: Db, id: string): string[] {
+  return (db.raw.prepare('SELECT episode_id AS e FROM meeting_episodes WHERE meeting_id = ?').all(id) as { e: string }[]).map((r) => r.e);
+}
+
+/** The owner's action items become tasks (createdBy agent, never spoken: tainted origin); others' are listed only. */
+async function finishNotes(id: string, deps: MeetingDeps): Promise<void> {
+  const m = row(deps.db, id);
+  if (!m) return;
+  const policy = sourcePolicy(deps.settings, MEETINGS_SOURCE);
+  if (policy === 'refuse') return;
+  const lines: MeetingLine[] = JSON.parse(m.linesJson);
+  const answer = await summarize(transcriptText(lines, JSON.parse(m.namesJson), false).join('\n'), m.localOnly === 1, id, deps);
+  if (!answer || !row(deps.db, id)) return;
+  const title = m.title ?? MEETINGS_FR.untitled;
+  const tasks: MeetingTask[] = answer.tasks.map((t) => {
+    const owner = t.owner ? Array.from(cleanText(t.owner)).slice(0, SPEAKER_NAME_MAX).join('') : null;
+    const due = t.due ?? null;
+    let taskId: string | null = null;
+    if (isOwner(t.owner)) {
+      const dueAt = due ? Date.parse(`${due}T09:00:00`) : NaN;
+      taskId = deps.addTask({
+        title: t.title,
+        notes: `${title} — ${dateFr(m.startedAt, deps.timeZone)}`,
+        ...(Number.isFinite(dueAt) ? { dueAt } : {}),
+        createdBy: 'agent',
+        speechUnsafe: true,
+      }).id;
+    }
+    return { title: cleanText(t.title), owner, due, taskId };
+  });
+  deps.db.raw
+    .prepare('UPDATE meetings SET summary = ?, decisions_json = ?, tasks_json = ? WHERE id = ?')
+    .run(cleanText(answer.summary), JSON.stringify(answer.decisions.map(cleanText)), JSON.stringify(tasks), id);
+  const mine = tasks.filter((t) => t.taskId).length;
+  deps.feed?.({
+    at: deps.now(),
+    tool: 'meeting_notes',
+    summary: `${title} : ${mine} tâche${mine > 1 ? 's' : ''}`,
+    status: 'ok',
+  });
+}
+
+/**
+ * `meeting.ready`: the note is stored (and its episodes) before this answers; summary and tasks follow in `done`.
+ * The same meeting sent again (the core retrying after a crash) is not stored twice.
+ */
+export function ingestMeeting(p: MeetingReady, deps: MeetingDeps): { id: string; done: Promise<void> } {
+  if (row(deps.db, p.id)) return { id: p.id, done: Promise.resolve() };
+  const policy = sourcePolicy(deps.settings, MEETINGS_SOURCE);
+  const lines = boundLines(p.lines);
+  const title = p.title ? cleanText(p.title).slice(0, 200) || null : null;
+  deps.db.raw
+    .prepare(
+      `INSERT INTO meetings (id, title, app, started_at, seconds, system_state, voices, speakers_json, lines_json, gaps_json, local_only, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      p.id,
+      title,
+      p.app,
+      p.startedAt,
+      p.seconds,
+      p.systemState,
+      p.voices,
+      JSON.stringify(p.speakers),
+      JSON.stringify(lines),
+      JSON.stringify(p.gaps),
+      +(policy !== 'online'),
+      deps.now(),
+    );
+  appendAudit(deps.db, {
+    actor: 'user',
+    action: 'meeting.stored',
+    payload: {
+      id: p.id,
+      seconds: Math.round(p.seconds),
+      lines: lines.length,
+      speakers: p.speakers.length,
+      systemState: p.systemState,
+      voices: p.voices,
+    },
+  });
+  if (policy !== 'refuse' && readMemorySettings(deps.settings).enabled) storeEpisodes(row(deps.db, p.id)!, deps);
+  const done = finishNotes(p.id, deps).catch((e) => log.warn('meeting notes not finished:', e instanceof Error ? e.name : 'error'));
+  return { id: p.id, done };
+}
+
+/** « p1 » is « Paul »: the note says so, and the memory episodes are written again with the name. */
+export function renameSpeaker(id: string, speaker: string, name: string, deps: MeetingDeps): boolean {
+  const m = row(deps.db, id);
+  const clean = Array.from(cleanText(name)).slice(0, SPEAKER_NAME_MAX).join('');
+  if (!m || !clean || speaker === 'me' || speaker === 'ifa' || !(JSON.parse(m.speakersJson) as string[]).includes(speaker)) return false;
+  const names = {
+    ...(JSON.parse(m.namesJson) as Record<string, string>),
+    [speaker]: clean,
+  };
+  deps.db.raw.prepare('UPDATE meetings SET names_json = ? WHERE id = ?').run(JSON.stringify(names), id);
+  const old = episodeIds(deps.db, id);
+  if (old.length > 0) {
+    deps.db.raw.prepare('DELETE FROM meeting_episodes WHERE meeting_id = ?').run(id);
+    deps.forget(old);
+    storeEpisodes(row(deps.db, id)!, deps);
+  }
+  return true;
+}
+
+/** Deletes the note and forgets its episodes; tasks already in the panel stay the owner's. */
+export function deleteMeeting(id: string, deps: MeetingDeps): boolean {
+  if (!row(deps.db, id)) return false;
+  const old = episodeIds(deps.db, id);
+  deps.db.raw.prepare('DELETE FROM meetings WHERE id = ?').run(id);
+  if (old.length > 0) deps.forget(old);
+  appendAudit(deps.db, {
+    actor: 'user',
+    action: 'meeting.deleted',
+    payload: { id },
+  });
+  return true;
+}
+
+export function getMeeting(db: Db, id: string): MeetingNote | null {
+  const m = row(db, id);
+  if (!m) return null;
+  const names = JSON.parse(m.namesJson) as Record<string, string>;
+  return {
+    id: m.id,
+    title: m.title,
+    app: m.app,
+    startedAt: m.startedAt,
+    seconds: m.seconds,
+    systemState: m.systemState,
+    voices: m.voices,
+    speakers: (JSON.parse(m.speakersJson) as string[]).map((s) => ({
+      id: s as MeetingNote['speakers'][number]['id'],
+      name: names[s] ?? null,
+    })),
+    lines: JSON.parse(m.linesJson),
+    gaps: JSON.parse(m.gapsJson),
+    summary: m.summary,
+    decisions: JSON.parse(m.decisionsJson),
+    tasks: JSON.parse(m.tasksJson),
+    localOnly: m.localOnly === 1,
+  };
+}
+
+export function listMeetings(
+  db: Db,
+  limit = 50,
+): {
+  id: string;
+  title: string | null;
+  startedAt: number;
+  seconds: number;
+  tasks: number;
+}[] {
+  const rows = db.raw
+    .prepare('SELECT id, title, started_at AS startedAt, seconds, tasks_json AS t FROM meetings ORDER BY started_at DESC LIMIT ?')
+    .all(limit) as {
+    id: string;
+    title: string | null;
+    startedAt: number;
+    seconds: number;
+    t: string;
+  }[];
+  return rows.map(({ t, ...r }) => ({
+    ...r,
+    tasks: (JSON.parse(t) as unknown[]).length,
+  }));
+}
+
+/** The note as Markdown (« Copier en Markdown »). */
+export function meetingMarkdown(db: Db, id: string, timeZone?: string): string | null {
+  const m = getMeeting(db, id);
+  if (!m) return null;
+  const names = Object.fromEntries(m.speakers.filter((s) => s.name).map((s) => [s.id, s.name!]));
+  const out = [`# ${m.title ?? MEETINGS_FR.untitled}`, '', `_${dateFr(m.startedAt, timeZone)} · ${Math.round(m.seconds / 60)} min_`, ''];
+  out.push(`## ${MEETINGS_FR.mdSummary}`, '', m.summary ?? MEETINGS_FR.mdNoSummary, '');
+  if (m.decisions.length) out.push(`## ${MEETINGS_FR.mdDecisions}`, '', ...m.decisions.map((d) => `- ${d}`), '');
+  if (m.tasks.length)
+    out.push(
+      `## ${MEETINGS_FR.mdTasks}`,
+      '',
+      ...m.tasks.map((t) => `- [ ] ${t.title}${t.owner ? ` (${t.owner})` : ''}${t.due ? ` — ${t.due}` : ''}`),
+      '',
+    );
+  out.push(`## ${MEETINGS_FR.mdTranscript}`, '');
+  for (const l of m.lines.filter((x) => x.speaker !== 'ifa')) out.push(`**${speakerName(l.speaker, names)}** (${clock(l.start)}) : ${l.text}`, '');
+  return out.join('\n');
+}

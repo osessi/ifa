@@ -7,7 +7,6 @@ import { SaveToast } from '../ui/SaveToast';
 import { SearchField } from './SearchField';
 import { About } from './sections/About';
 import { Daily } from './sections/Daily';
-import { Dictation } from './sections/Dictation';
 import { General } from './sections/General';
 import { Memory } from './sections/Memory';
 import { Models } from './sections/Models';
@@ -31,7 +30,6 @@ const CONTENT: Record<SectionId, ComponentType> = {
   general: General,
   models: Models,
   voice: Voice,
-  dictation: Dictation,
   transcription: Transcription,
   triggers: Triggers,
   daily: Daily,

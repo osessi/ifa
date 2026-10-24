@@ -523,3 +523,47 @@ export const droppedFiles = sqliteTable(
   },
   (t) => [index('dropped_files_added_at_idx').on(t.addedAt), index('dropped_files_sha256_idx').on(t.sha256)],
 );
+
+/**
+ * Meeting notes (step 12): the transcript by speaker from the core (untrusted text, bounded), the names the owner
+ * gave the speakers, the summary, decisions and action items a tool-less call wrote. The audio never reaches the
+ * brain; the core deletes it once this row exists.
+ */
+export const meetings = sqliteTable(
+  'meetings',
+  {
+    id: text('id').primaryKey(),
+    title: text('title'),
+    app: text('app'),
+    startedAt: integer('started_at').notNull(),
+    seconds: real('seconds').notNull(),
+    systemState: text('system_state').notNull(),
+    voices: text('voices').notNull(),
+    speakersJson: text('speakers_json').notNull(),
+    /** `{ "p1": "Paul" }`: the owner's names for the speakers. */
+    namesJson: text('names_json').notNull().default('{}'),
+    linesJson: text('lines_json').notNull(),
+    gapsJson: text('gaps_json').notNull(),
+    summary: text('summary'),
+    decisionsJson: text('decisions_json').notNull().default('[]'),
+    /** Action items as the model listed them: `[{ title, owner, due, taskId }]`. */
+    tasksJson: text('tasks_json').notNull().default('[]'),
+    localOnly: flag('local_only'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [index('meetings_started_at_idx').on(t.startedAt)],
+);
+
+/** The memory episodes of a meeting (its transcript, in parts): forgotten with it, rebuilt on a rename. */
+export const meetingEpisodes = sqliteTable(
+  'meeting_episodes',
+  {
+    meetingId: text('meeting_id')
+      .notNull()
+      .references(() => meetings.id, { onDelete: 'cascade' }),
+    episodeId: text('episode_id')
+      .notNull()
+      .references(() => episodes.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.meetingId, t.episodeId] })],
+);

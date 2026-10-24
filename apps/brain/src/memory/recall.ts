@@ -94,6 +94,8 @@ const EPISODE_SOURCES: Record<string, string[]> = {
   whatsapp: ['capture', 'recap'],
   // Dropped files (step 12).
   files: ['file'],
+  // Meeting transcripts (step 12).
+  meetings: ['meeting'],
 };
 
 /**

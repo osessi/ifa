@@ -439,11 +439,10 @@ pub fn open_settings(app: &AppHandle) -> Result<(), String> {
 }
 
 /// Settings sections, mirroring `SectionId` (`apps/desktop/src/settings/sections.ts`).
-pub const SETTINGS_SECTIONS: [&str; 13] = [
+pub const SETTINGS_SECTIONS: [&str; 12] = [
     "general",
     "models",
     "voice",
-    "dictation",
     "transcription",
     "triggers",
     "daily",
@@ -761,7 +760,7 @@ mod tests {
         assert!(goto(None, Some(&format!("models.{}", "a".repeat(40))))
             .anchor
             .is_some());
-        assert_eq!(SETTINGS_SECTIONS.len(), 13);
+        assert_eq!(SETTINGS_SECTIONS.len(), 12);
         for label in ["orb", "panel", "memory", "setup", "bubble"] {
             assert!(check_window(label, &SETTINGS_OPENERS).is_ok(), "{label}");
         }

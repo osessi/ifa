@@ -66,7 +66,6 @@
         "general": "Général",
         "models": "Modèles",
         "voice": "Voix",
-        "dictation": "Dictée",
         "transcription": "Transcription",
         "triggers": "Déclencheurs",
         "daily": "Quotidien",
@@ -991,7 +990,7 @@
       "mail": "Mail",
       "google_calendar_web": "Google Agenda",
       "files": "Fichiers",
-      "dictation": "Dictée",
+      "meetings": "Réunions",
       "screen": "Écran",
       "automations": "Automatisations",
       "automation_local": "Automatisations (sur ce Mac)"
@@ -1767,7 +1766,8 @@
       "remember": "Note",
       "capture": "Capture d’écran",
       "recap": "Récapitulatif",
-      "file": "Fichier déposé"
+      "file": "Fichier déposé",
+      "meeting": "Réunion"
     },
     "summaryKinds": {
       "day": "Résumé du jour",
@@ -1912,114 +1912,6 @@
     "from": "Depuis la version {version}",
     "empty": "Ifa a été mis à jour. Rien de nouveau à vous montrer cette fois.",
     "continue": "Continuer"
-  },
-  "dictation": {
-    "keyGroup": "Touche",
-    "enabled": "Dictée partout",
-    "enabledHint": "Tenez la touche, parlez, relâchez : le texte s’écrit dans l’app au premier plan.",
-    "key": "Touche de dictée",
-    "keyHint": "Seule, elle ne fait rien d’autre ; avec une autre touche, le raccourci passe normalement.",
-    "keys": {
-      "right_command": "Commande droite (⌘)",
-      "right_option": "Option droite (⌥)",
-      "right_ctrl": "Contrôle droit (⌃)",
-      "fn": "Fn"
-    },
-    "record": "Enregistrer",
-    "recording": "Appuyez sur la touche…",
-    "recordHint": "Appuyez sur Commande, Option ou Contrôle de droite.",
-    "handsFree": "Mains libres",
-    "handsFreeHint": "Appuyez deux fois pour dicter sans tenir la touche, une fois de plus pour finir. Échap annule.",
-    "handsFreeValue": "Deux appuis",
-    "lang": "Langue parlée",
-    "langs": {
-      "fr": "Français",
-      "en": "Anglais",
-      "auto": "Détection automatique"
-    },
-    "modelGroup": "Modèle",
-    "model": "Modèle de transcription",
-    "modelHint": "Choisi dans Transcription, avec les autres modèles à télécharger. Sans lui, Ifa prend le modèle installé.",
-    "modelOpen": "Ouvrir Transcription",
-    "writingGroup": "Écriture",
-    "defaultStyle": "Style par défaut",
-    "styles": {
-      "verbatim": "Tel quel",
-      "natural": "Naturel",
-      "polished": "Soigné"
-    },
-    "stylesHint": "Tel quel : seulement vos mots, remplacements et extraits. Naturel : sans hésitations ni répétitions. Soigné : des phrases complètes, pour un mail.",
-    "fillers": "Retirer les hésitations",
-    "fillersHint": "« euh », « hum », « ben »… et leurs équivalents en anglais.",
-    "appStyles": "Styles par application",
-    "appStylesHint": "L’identifiant de l’app : com.apple.mail sur Mac, outlook.exe sous Windows. Dans un terminal, le texte reste sur une ligne, sans jamais valider.",
-    "appId": "Identifiant de l’app",
-    "styleOf": "Style de {app}",
-    "remove": "Retirer",
-    "add": "Ajouter",
-    "aiGroup": "Intelligence artificielle",
-    "polish": "Améliorer avec l’IA",
-    "polishHint": "Reprises (« non, plutôt 15 h »), ponctuation, prompt ou traduction. Jamais en « Tel quel » ni dans un terminal.",
-    "where": {
-      "local": "Sur ce Mac : seul le modèle local lit vos dictées. Pour votre modèle en ligne (clé requise), choisissez « En ligne » pour Dictée dans Confidentialité.",
-      "online": "En ligne : vos dictées peuvent partir vers le modèle choisi dans Modèles si une clé est enregistrée, sinon le modèle local les lit.",
-      "refuse": "Refusé dans Confidentialité : l’IA ne lit jamais vos dictées."
-    },
-    "privacyOpen": "Ouvrir Confidentialité",
-    "mode": "Ce que fait l’IA",
-    "modes": {
-      "polish": "Nettoyer",
-      "prompt": "Prompt",
-      "translate": "Traduire"
-    },
-    "modeHints": {
-      "polish": "Votre texte, corrigé dans le style de l’app.",
-      "prompt": "Votre demande devient une consigne pour une IA : But, Contexte, Étapes, Contraintes.",
-      "translate": "Votre texte, traduit dans la langue choisie."
-    },
-    "targetLang": "Traduire vers",
-    "late": "Si l’IA tarde, le texte part sans elle, au bout de quelques secondes.",
-    "dictionaryGroup": "Dictionnaire",
-    "dictionaryHint": "Des noms et des mots écrits exactement ainsi (Kpodo, Ouidah).",
-    "word": "Nouveau mot",
-    "replacementsGroup": "Remplacements",
-    "replacementsHint": "Ce que vous dites, écrit autrement.",
-    "from": "Dit",
-    "to": "Écrit",
-    "replacement": "{from} devient {to}",
-    "snippetsGroup": "Extraits",
-    "snippetsHint": "Dites le déclencheur seul : tout le texte s’écrit.",
-    "cue": "Déclencheur",
-    "body": "Texte",
-    "errors": {
-      "empty": "Remplissez ce champ.",
-      "tooLong": "Trop long.",
-      "duplicate": "Existe déjà.",
-      "tooMany": "La liste est pleine.",
-      "appId": "Identifiant d’app invalide."
-    },
-    "statsGroup": "Statistiques",
-    "statsHint": "Des nombres seulement : jamais ce que vous dictez.",
-    "stats": {
-      "words": "Mots dictés",
-      "wpm": "Mots par minute",
-      "saved": "Temps gagné",
-      "streak": "Jours d’affilée",
-      "today": "Aujourd’hui",
-      "topApps": "Où vous dictez le plus",
-      "appWords": "{n} mots",
-      "none": "Aucune dictée pour l’instant.",
-      "unavailable": "Statistiques indisponibles.",
-      "minutes": "{n} min",
-      "hours": "{h} h {m}"
-    }
-  },
-  "calls": {
-    "group": "Appels",
-    "announce": "Annoncer les appels",
-    "announceHint": "Ifa dit qui vous appelle, quelle que soit l’app.",
-    "answer": "Répondre à la voix",
-    "answerHint": "« Ifa, décroche » ou « Ifa, refuse ». Jamais quand la session est verrouillée."
   },
   "transcription": {
     "uses": "Utilisation",

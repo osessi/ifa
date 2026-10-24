@@ -85,7 +85,7 @@ describe('step 6 migrations after step 7', () => {
 
   it('journal_orders_step_6_after_step_7', () => {
     const tags = journal.entries.map((e) => e.tag);
-    expect(tags.slice(-5)).toEqual(['0008_episode_user_edited', '0009_daily', '0010_automations', '0011_triggers_modules', '0012_dropped_files']);
+    expect(tags.slice(-6)).toEqual(['0008_episode_user_edited', '0009_daily', '0010_automations', '0011_triggers_modules', '0012_dropped_files', '0013_meetings']);
     // drizzle skips a migration older than the last applied one: step 6's must be later than step 7's.
     const whens = journal.entries.map((e) => e.when);
     expect([...whens].sort((x, y) => x - y)).toEqual(whens);

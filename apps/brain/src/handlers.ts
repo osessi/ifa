@@ -28,6 +28,8 @@ import { receiveDrop } from './files/ingest.js';
 import { FILES_FR } from './files/phrases.fr.js';
 import { answered as callAnswered, ringing as callRinging } from './calls/ringing.js';
 import { polishDictation } from './dictation/polish.js';
+import { MeetingCalendar } from './meetings/calendar.js';
+import { deleteMeeting, getMeeting, ingestMeeting, listMeetings, meetingMarkdown, renameSpeaker, type MeetingDeps } from './meetings/service.js';
 import { recordSessions } from './memory/activity.js';
 import type { MemoryService } from './memory/service.js';
 import { IntentBus } from './triggers/bus.js';
@@ -285,6 +287,8 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     setImmediate(() => {
       void service.start().catch(() => {});
       dailyService.start();
+      // Calendar meetings with a video link: the core may propose to record them.
+      new MeetingCalendar({ server, settings: settingsFromDb(opened), now: Date.now }).start();
     });
     const noticeSink = triagedNoticeSink({ db: opened, settings: settingsFromDb(opened), pick: (o) => service.triageModel(o), submit: (n) => dailyService.submitNotice(n) });
     (banners = watchBanners(server, opened, noticeSink)).sync();
@@ -578,6 +582,34 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     daily().setDnd(until);
     return { ok: true as const };
   });
+
+  // Meeting notes: the transcript is untrusted text, stored in this encrypted database before the core deletes the
+  // audio; summary, tasks and memory follow the `meetings` source's policy.
+  const meetingDeps = (): MeetingDeps => {
+    const opened = db();
+    const service = agent();
+    const panel = daily();
+    return {
+      db: opened,
+      settings: settingsFromDb(opened),
+      now: Date.now,
+      kick: () => service.memory.kick('episode'),
+      pick: (o) => service.triageModel(o),
+      addTask: (t) => panel.addTask(t),
+      forget: (ids) => void service.memory.forget(ids.map((id) => ({ kind: 'episode' as const, id }))),
+      feed: (e) => panel.feed.record(e),
+    };
+  };
+  server.register('meeting.ready', async (p) => {
+    const { id, done } = ingestMeeting(p, meetingDeps());
+    void done;
+    return { id };
+  });
+  server.register('meetings.list', async (p) => ({ items: listMeetings(db(), p?.limit) }));
+  server.register('meetings.get', async ({ id }) => ({ meeting: getMeeting(db(), id) }));
+  server.register('meetings.rename_speaker', async ({ id, speaker, name }) => ({ ok: renameSpeaker(id, speaker, name, meetingDeps()) }));
+  server.register('meetings.delete', async ({ id }) => ({ ok: deleteMeeting(id, meetingDeps()) }));
+  server.register('meetings.markdown', async ({ id }) => ({ markdown: meetingMarkdown(db(), id) }));
 
   // Incoming calls: the brain answers with the owner's settings and the phrase; names never audited.
   server.register('calls.ringing', async (p) => {

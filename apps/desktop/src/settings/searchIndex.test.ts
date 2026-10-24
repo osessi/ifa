@@ -85,7 +85,6 @@ describe('settings index', () => {
       'ifa:general',
       'ifa:models',
       'ifa:voice',
-      'ifa:dictation',
       'ifa:transcription',
       'ifa:triggers',
       'everyday:daily',
