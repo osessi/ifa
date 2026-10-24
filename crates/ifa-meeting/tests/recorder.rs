@@ -146,6 +146,19 @@ fn two_channels_written_at_16k_and_aligned() {
 fn long_zero_run_flags_system_silent() {
     // A refused tap that delivers zeros.
     let tmp = tempfile::tempdir().unwrap();
+    // 30 s of zeros is not enough. Checked after stop, once every sample was processed
+    // (Capturing is also the initial value, so a live check would prove nothing).
+    let fake = Arc::new(Fake::default());
+    let rec = Recorder::start_with(&tmp.path().join("m0"), &*fake).unwrap();
+    fake.feed_both(
+        &noise(30.0, 16_000, 0.2, 3),
+        &vec![0.0; 30 * 16_000],
+        16_000,
+    );
+    let r = rec.stop().unwrap();
+    assert!((r.seconds - 30.0).abs() < 0.1, "{}", r.seconds);
+    assert_eq!(r.system_state, SystemAudio::Capturing);
+
     let fake = Arc::new(Fake::default());
     let rec = Recorder::start_with(&tmp.path().join("m1"), &*fake).unwrap();
     fake.feed_both(
@@ -153,8 +166,6 @@ fn long_zero_run_flags_system_silent() {
         &vec![0.0; 30 * 16_000],
         16_000,
     );
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(rec.system_state(), SystemAudio::Capturing);
     fake.feed_both(
         &noise(31.0, 16_000, 0.2, 4),
         &vec![0.0; 31 * 16_000],

@@ -107,7 +107,8 @@ pub struct Recorder {
 
 impl Recorder {
     /// Records the default microphone and the computer's sound into `dir` (created 0700,
-    /// files 0600). May show the system-audio prompt: call it only from the owner's act.
+    /// files 0600). May show the system-audio prompt and block about 65 s: see the crate docs
+    /// (pending id first, off the main thread, only from the owner's click or verified voice).
     pub fn start(dir: &Path) -> Result<Recorder, MeetingError> {
         Self::start_with(dir, &crate::CpalBackend)
     }

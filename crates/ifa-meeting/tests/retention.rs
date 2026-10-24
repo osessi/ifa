@@ -104,3 +104,24 @@ fn symlinks_are_never_followed() {
     );
     assert!(outside.path().join("precious/mic.wav").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn one_bad_folder_does_not_stop_the_sweep() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = setup();
+    // "a" holds a read-only subfolder: its file cannot be removed.
+    let locked = tmp.path().join("a/locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("x"), b"x").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let r = sweep(
+        tmp.path(),
+        Retention::DeleteAfterTranscript,
+        SystemTime::now(),
+        &[],
+    );
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(r.is_err());
+    assert_eq!(left(tmp.path()), ["a", "pending.json"]);
+}
