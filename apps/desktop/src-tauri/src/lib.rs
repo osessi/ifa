@@ -39,6 +39,7 @@ pub mod vitals;
 pub mod voice;
 pub mod voice_confirm;
 pub mod window;
+pub mod zone;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -359,6 +360,9 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     }
     if key == voice::PTT_SHORTCUT_KEY {
         return Err("réglage réservé : utiliser voice_set_ptt_shortcut".into());
+    }
+    if key == hotkeys::ZONE_SHORTCUT_KEY {
+        return Err("reserved setting: use zone_shortcut_set".into());
     }
     // The voice applies it at once.
     if key == voice::EARCONS_KEY {
@@ -1306,6 +1310,7 @@ pub fn run() {
                         tauri::async_runtime::spawn(voice_cmd::apply_voice_settings(
                             handle.clone(),
                         ));
+                        tauri::async_runtime::spawn(hotkeys::apply_zone_shortcut(handle.clone()));
                     }
                 })
             });
@@ -1411,6 +1416,10 @@ pub fn run() {
                 app.state::<meeting::MeetingService>().brain_ready();
             }
             voice_cmd::register_default_shortcut(app.handle());
+            // Zone capture: ⌃⌥X until the owner's own shortcut is read from the brain.
+            app.manage(zone::Zone::default());
+            app.manage(hotkeys::ZoneShortcut::default());
+            hotkeys::register_default_zone_shortcut(app.handle());
 
             app.manage(window::OrbPlaced::default());
             app.manage(window::OrbCrown::default());
@@ -1447,6 +1456,12 @@ pub fn run() {
             agent::agent_undo,
             agent::agent_shortcut_set,
             hotkeys::hotkeys_status,
+            hotkeys::zone_shortcut_set,
+            zone::zone_overlay_commit,
+            zone::zone_overlay_cancel,
+            zone::zone_editor_state,
+            zone::zone_act,
+            zone::zone_ask,
             taps::taps_calibrate,
             taps::taps_calibrate_side,
             taps::taps_hardware,
@@ -2043,6 +2058,7 @@ mod tests {
                         "provider_keys_status",
                         "agent_shortcut_set",
                         "hotkeys_status",
+                        "zone_shortcut_set",
                         "taps_calibrate",
                         "taps_calibrate_side",
                         "taps_hardware",
@@ -2175,6 +2191,20 @@ mod tests {
                 ),
             ),
             ("setup", setup::capability_permissions()),
+            (
+                zone::OVERLAY_LABEL,
+                with(
+                    &[listen[0], listen[1]],
+                    &["zone_overlay_commit", "zone_overlay_cancel"],
+                ),
+            ),
+            (
+                zone::EDITOR_LABEL,
+                with(
+                    &[listen[0], listen[1], "core:window:allow-close", drag],
+                    &["zone_editor_state", "zone_act", "zone_ask"],
+                ),
+            ),
             (
                 "whatsnew",
                 with(
