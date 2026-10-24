@@ -403,6 +403,11 @@ export class DailyService implements DailyApi, AutomationApi {
     this.changed();
   }
 
+  /** Manual do-not-disturb is on now. */
+  dndOn(): boolean {
+    return this.deliverer.dndState().until !== null;
+  }
+
   /** A tap or hotkey's `dnd_toggle`: off when a manual one is on, else on for an hour (the panel's « pendant 1 h »). */
   toggleDnd(): void {
     this.setDnd(this.deliverer.dndState().until !== null ? null : this.now() + DND_TOGGLE_MS);

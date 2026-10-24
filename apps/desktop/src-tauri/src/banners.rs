@@ -9,6 +9,10 @@
 //! look like a one-time code once cleaned exactly as sent, was not already sent in the last
 //! minute, and at most [`MAX_PER_MINUTE`] times a minute per source. Banner text never reaches
 //! the logs.
+//!
+//! Incoming calls (step 12, Task D3): while `calls.announce` is on the watch also runs with an
+//! empty list; a banner with an accept and a decline control ([`classify_call`]) from an app
+//! that is not denied goes to the call sink (`crate::calls`) instead of the notices.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
@@ -18,9 +22,9 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ifa_screen::{
-    banner_has_code, fold_text, match_banner, AppAccess, AppInfo, Banner, BannerWatchRule,
-    PrivacyRules, UnsupportedBannerWatch, WatchGuard, ALWAYS_PRIVATE_BROWSER_BUNDLES,
-    KNOWN_BROWSER_BUNDLES,
+    banner_has_code, classify_call, fold_text, match_banner, AppAccess, AppInfo, Banner,
+    BannerRead, BannerToken, BannerWatchRule, CallBanner, PrivacyRules, ScreenError,
+    UnsupportedBannerWatch, WatchGuard, ALWAYS_PRIVATE_BROWSER_BUNDLES, KNOWN_BROWSER_BUNDLES,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -42,6 +46,9 @@ const MAX_NAMES: usize = 4;
 const MAX_HOSTS: usize = 4;
 const TITLE_MAX_CHARS: usize = 200;
 const BODY_MAX_CHARS: usize = 500;
+
+/// Receives each incoming call banner and its app's bundle id, on the observer's thread.
+pub type CallSink = Box<dyn Fn(CallBanner, String) + Send + Sync>;
 
 /// Bundle id of an installed app from its name (`None`: unknown).
 pub type AppResolver = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -98,6 +105,9 @@ struct Inner {
     /// Hashes of the banners sent in the last [`DEDUPE_WINDOW`].
     recent: Mutex<VecDeque<(Instant, u64)>>,
     notifier: OnceLock<BrainNotifier>,
+    /// `calls.announce`: call banners are watched for and sent to `call_sink`.
+    calls: AtomicBool,
+    call_sink: OnceLock<CallSink>,
 }
 
 /// `t` cleaned as sent: [`fold_text`], no control or format character, at most `max` UTF-16
@@ -117,9 +127,9 @@ fn clean_text(t: &str, max: usize) -> Option<String> {
 }
 
 impl Inner {
-    /// Kind of the banner's app: `None` when denied, unknown, a private-only browser or Ifa
-    /// itself (fail closed); else whether it is a known browser.
-    fn app_kind(&self, name: &str) -> Option<AppKind> {
+    /// Kind and bundle id of the banner's app: `None` when denied, unknown, a private-only
+    /// browser or Ifa itself (fail closed); else whether it is a known browser.
+    fn app_kind(&self, name: &str) -> Option<(AppKind, String)> {
         let denied = self
             .denied
             .read()
@@ -146,11 +156,27 @@ impl Inner {
         {
             return None;
         }
-        Some(if KNOWN_BROWSER_BUNDLES.contains(&bundle.as_str()) {
+        let kind = if KNOWN_BROWSER_BUNDLES.contains(&bundle.as_str()) {
             AppKind::Browser
         } else {
             AppKind::App
-        })
+        };
+        Some((kind, bundle))
+    }
+
+    /// A banner read: an incoming call goes to the call sink (while calls are on), anything
+    /// else to the notices.
+    fn on_read(&self, r: BannerRead) {
+        if self.calls.load(Ordering::SeqCst) {
+            if let Some(call) = classify_call(&r) {
+                match (self.app_kind(&call.app), self.call_sink.get()) {
+                    (Some((_, bundle)), Some(sink)) => sink(call, bundle),
+                    _ => log::debug!("call banner of a denied or unknown app dropped"),
+                }
+                return;
+            }
+        }
+        self.on_banner(r.banner);
     }
 
     fn on_banner(&self, b: Banner) {
@@ -164,7 +190,7 @@ impl Inner {
         {
             return;
         }
-        let Some(kind) = self.app_kind(&b.app_name) else {
+        let Some((kind, _)) = self.app_kind(&b.app_name) else {
             log::debug!("banner of a denied or unknown app dropped");
             return;
         };
@@ -256,20 +282,25 @@ struct Armed {
 }
 
 impl Armed {
-    /// Starts the watch when the list is not empty and it is not running (never started,
-    /// refused, or ended); true when it runs.
+    /// The watch is wanted: a watched source, or calls on.
+    fn wanted(&self) -> bool {
+        self.inner.calls.load(Ordering::SeqCst)
+            || !self
+                .inner
+                .rules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
+    }
+
+    /// Starts the watch when it is wanted and not running (never started, refused, or ended);
+    /// true when it runs.
     fn ensure(&self) -> bool {
         let mut guard = self.guard.lock().unwrap_or_else(|e| e.into_inner());
         if self.ended.swap(false, Ordering::SeqCst) {
             *guard = None;
         }
-        if self
-            .inner
-            .rules
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
-        {
+        if !self.wanted() {
             *guard = None;
             return false;
         }
@@ -284,7 +315,7 @@ impl Armed {
             };
             match self
                 .watch
-                .start(Box::new(move |b| inner.on_banner(b)), Box::new(on_end))
+                .start_reads(Box::new(move |r| inner.on_read(r)), Box::new(on_end))
             {
                 Ok(g) => *guard = Some(g),
                 Err(e) => log::info!("banner watch not started: {e}"),
@@ -350,6 +381,8 @@ impl Banners {
                     rate: Mutex::default(),
                     recent: Mutex::default(),
                     notifier: OnceLock::new(),
+                    calls: AtomicBool::new(false),
+                    call_sink: OnceLock::new(),
                 }),
                 guard: Mutex::default(),
                 generation: Arc::default(),
@@ -397,7 +430,6 @@ impl Banners {
                 hosts: r.hosts,
             })
             .collect();
-        let empty = rules.is_empty();
         *self
             .armed
             .inner
@@ -405,8 +437,36 @@ impl Banners {
             .write()
             .unwrap_or_else(|e| e.into_inner()) = rules;
         let active = self.armed.ensure();
+        self.keep_rearm();
+        Ok(json!({ "ok": true, "active": active }))
+    }
+
+    /// Where incoming call banners go (set once, at startup).
+    pub fn set_call_sink(&self, sink: CallSink) {
+        if self.armed.inner.call_sink.set(sink).is_err() {
+            log::warn!("call sink already set for the banners");
+        }
+    }
+
+    /// `calls.announce` changed: the watch also runs for calls while it is on. True when the
+    /// watch runs.
+    pub fn set_calls(&self, on: bool, denied: Option<Vec<String>>) -> bool {
+        self.denied_changed(denied);
+        self.armed.inner.calls.store(on, Ordering::SeqCst);
+        let active = self.armed.ensure();
+        self.keep_rearm();
+        active
+    }
+
+    /// Presses a call banner's control (blocking: an accessibility request).
+    pub fn press(&self, token: BannerToken, control: usize) -> Result<(), ScreenError> {
+        self.armed.watch.press(token, control)
+    }
+
+    /// The minute re-arm check runs while the watch is wanted, and only then.
+    fn keep_rearm(&self) {
         let mut rearm = self.rearm.lock().unwrap_or_else(|e| e.into_inner());
-        if empty {
+        if !self.armed.wanted() {
             *rearm = None;
         } else if rearm.is_none() {
             let (tx, rx) = mpsc::channel::<()>();
@@ -424,7 +484,6 @@ impl Banners {
                 Err(e) => log::warn!("banner re-arm check not started: {e}"),
             }
         }
-        Ok(json!({ "ok": true, "active": active }))
     }
 
     /// One re-arm check, as the minute check runs it.
@@ -702,6 +761,93 @@ mod tests {
         // A healthy watch is left alone.
         b.rearm();
         assert_eq!(w.starts(), 2);
+    }
+
+    fn call_read(app: &str) -> BannerRead {
+        let control = |l: &str| ifa_screen::BannerControl {
+            label: l.into(),
+            kind: ifa_screen::ControlKind::Button,
+        };
+        BannerRead {
+            banner: Banner {
+                app_name: app.into(),
+                title: Some("Awa".into()),
+                subtitle: None,
+                body: Some("Appel vocal entrant".into()),
+            },
+            controls: vec![control("Accepter"), control("Refuser")],
+            token: Some(BannerToken(3)),
+        }
+    }
+
+    type Calls = Arc<Mutex<Vec<(Option<String>, String)>>>;
+
+    fn with_calls(b: &Banners) -> Calls {
+        let calls: Calls = Arc::default();
+        let c = calls.clone();
+        b.set_call_sink(Box::new(move |call, bundle| {
+            c.lock().unwrap().push((call.caller, bundle))
+        }));
+        calls
+    }
+
+    #[test]
+    fn call_banners_routed_even_with_no_watched_source() {
+        let w = Arc::new(FakeBannerWatch::new());
+        let (b, sent) = banners(w.clone());
+        let calls = with_calls(&b);
+        assert!(!w.is_watching());
+        assert!(b.set_calls(true, Some(vec![])));
+        assert!(w.is_watching());
+        assert!(b.rearm_running());
+        w.show_read(call_read("WhatsApp"));
+        // A plain banner of an unwatched source still goes nowhere.
+        w.show(wa("Salut"));
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![(Some("Awa".to_string()), "net.whatsapp.whatsapp".to_string())]
+        );
+        assert!(sent.lock().unwrap().is_empty());
+        // With WhatsApp watched, a call banner is a call, not a notice.
+        b.watch(rules(), Some(vec![])).unwrap();
+        w.show_read(call_read("WhatsApp"));
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert!(sent.lock().unwrap().is_empty());
+        // Calls off, no source: the watch stops.
+        b.watch(json!({ "rules": [] }), Some(vec![])).unwrap();
+        assert!(!b.set_calls(false, Some(vec![])));
+        assert!(!w.is_watching());
+        assert!(!b.rearm_running());
+    }
+
+    #[test]
+    fn call_banners_of_denied_unknown_or_ifa_apps_dropped() {
+        let w = Arc::new(FakeBannerWatch::new());
+        let (b, _) = banners(w.clone());
+        let calls = with_calls(&b);
+        b.set_calls(true, Some(vec!["net.whatsapp.whatsapp".into()]));
+        for app in ["WhatsApp", "Ifa", "Inconnue", "Tor Browser"] {
+            w.show_read(call_read(app));
+        }
+        // Denied list not loaded: fail closed.
+        b.set_calls(true, None);
+        w.show_read(call_read("Notes"));
+        assert!(calls.lock().unwrap().is_empty());
+        b.set_calls(true, Some(vec![]));
+        w.show_read(call_read("Notes"));
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        // Calls off: a call banner is just a banner again.
+        b.set_calls(false, Some(vec![]));
+        w.show_read(call_read("Notes"));
+        assert_eq!(calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn press_reaches_the_watch() {
+        let w = Arc::new(FakeBannerWatch::new());
+        let (b, _) = banners(w.clone());
+        b.press(BannerToken(3), 1).unwrap();
+        assert_eq!(w.presses(), vec![(BannerToken(3), 1)]);
     }
 
     #[test]

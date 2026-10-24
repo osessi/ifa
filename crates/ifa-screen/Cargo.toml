@@ -39,6 +39,12 @@ block2 = "0.6"
 libc = "0.2"
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "libc", "block2", "objc2-core-foundation", "objc2-core-graphics", "SCShareableContent", "SCScreenshotManager", "SCStream"] }
 
+# Call toasts through UI Automation on Windows (MIT/Apache-2.0).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility"] }
+# `#[implement]` of the toast event handler names this crate directly.
+windows-core = "0.62"
+
 [dev-dependencies]
 # Les tests d'intégration utilisent les faux.
 ifa-screen = { path = ".", features = ["fakes"] }

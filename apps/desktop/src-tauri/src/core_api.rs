@@ -526,6 +526,17 @@ impl CoreApi {
         system_events::quiet_blocks_listening(&self.quiet_now())
     }
 
+    /// Locked or asleep, from the lock and sleep events, else read now; `None`: unknown.
+    pub fn locked_now(&self) -> Option<bool> {
+        let seen = self.listen_gate().locked();
+        seen.or_else(|| self.signals.screen_locked())
+    }
+
+    /// The notification banner watch (notices and incoming calls).
+    pub fn banners(&self) -> &Arc<Banners> {
+        &self.banners
+    }
+
     /// Lock, sleep, wake and unlock, for the listen gate.
     pub fn note_power(&self, event: PowerEvent) {
         self.listen_gate().power(event, Instant::now());

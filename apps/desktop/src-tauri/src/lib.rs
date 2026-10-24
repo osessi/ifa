@@ -6,6 +6,7 @@ pub mod agent;
 pub mod approvals;
 pub mod band;
 pub mod banners;
+pub mod calls;
 pub mod brain;
 pub mod core_api;
 pub mod credentials;
@@ -253,6 +254,9 @@ async fn settings_set(
         .map_err(|e| e.to_string())?;
     if key == VOICE_CONFIRM_KEY {
         core.set_voice_confirm(voice_confirm_stored(&value));
+    }
+    if key == calls::ANNOUNCE_KEY {
+        calls::set_on(&core, calls::stored_on(&value));
     }
     if key.starts_with("triggers.") {
         tauri::async_runtime::spawn(taps::sync_app(app.clone()));
@@ -1266,6 +1270,7 @@ pub fn run() {
                         tauri::async_runtime::spawn(taps::refresh_app(handle.clone()));
                         tauri::async_runtime::spawn(folders::sync_denied_paths(handle.clone()));
                         tauri::async_runtime::spawn(dictation::sync(handle.clone()));
+                        tauri::async_runtime::spawn(calls::sync(handle.clone()));
                     }
                     // At every ready state: sessions queued while the brain was away are sent.
                     let ready = matches!(status, BrainStatus::Ready);
@@ -1408,6 +1413,7 @@ pub fn run() {
             band::install(app.handle());
             drops::install(app.handle());
             updates::install(app.handle());
+            calls::install(app.handle());
             window::show_orb_after(app.handle(), Duration::from_secs(3));
             Ok(())
         })

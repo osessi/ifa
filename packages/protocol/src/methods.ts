@@ -305,6 +305,15 @@ export const methods = {
     params: z.object({ until: epochMs.nullable() }),
     result: z.object({ ok: z.literal(true) }),
   },
+  /**
+   * An incoming call banner (core -> brain): its app and caller as read, untrusted, never sent to
+   * a model nor logged. The brain answers with the owner's call settings (`calls.announce`,
+   * `calls.answer`, both on by default) and the phrase to speak (`null`: do-not-disturb, card only).
+   */
+  'calls.ringing': {
+    params: z.object({ app: z.string().max(80).nullable(), caller: z.string().max(80).nullable() }).strict(),
+    result: z.object({ announce: z.boolean(), answer: z.boolean(), text: z.string().max(200).nullable() }),
+  },
   /** Automations for the panel (not in `panel.snapshot`, which keeps its size budget). */
   'automations.list': {
     params: noParams,
@@ -536,6 +545,12 @@ export const notifications = {
         paths: z.array(z.string().min(1).max(4096)).min(1).max(20),
         via: z.enum(['orb', 'band']),
       })
+      .strict(),
+  },
+  /** The core answered or declined an incoming call (owner's verified voice or band click), for the audit; no names. */
+  'calls.answered': {
+    params: z
+      .object({ action: z.enum(['answer', 'decline']), via: z.enum(['voice', 'click']), ok: z.boolean() })
       .strict(),
   },
   /** The owner removed an automation's standing send grant in the settings (ids only). */

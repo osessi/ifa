@@ -24,6 +24,7 @@ import { entryRule } from './daily/recap/compose.js';
 import { DailyService, toAutomation, toReminder, toTask, type DailyServiceOptions } from './daily/service.js';
 import { RUN_NOW_TURN_FR } from './agent/prompts.fr.js';
 import { receiveDrop } from './files/ingest.js';
+import { answered as callAnswered, ringing as callRinging } from './calls/ringing.js';
 import { recordSessions } from './memory/activity.js';
 import type { MemoryService } from './memory/service.js';
 import { IntentBus } from './triggers/bus.js';
@@ -528,6 +529,16 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.register('notify.dnd', async ({ until }) => {
     daily().setDnd(until);
     return { ok: true as const };
+  });
+
+  // Incoming calls: the brain answers with the owner's settings and the phrase; names never audited.
+  server.register('calls.ringing', async (p) => {
+    const opened = db();
+    const service = daily();
+    return callRinging(p, { db: opened, get: (key) => getSetting(opened, key), dndOn: () => service.dndOn() });
+  });
+  server.onNotification('calls.answered', (p) => {
+    if (ctx.db) callAnswered(ctx.db, p);
   });
 
   return ctx;

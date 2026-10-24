@@ -1379,18 +1379,22 @@ impl AxSource for ReactingAx {
     }
 }
 
-type BannerCallback = std::sync::Arc<dyn Fn(crate::banners::Banner) + Send + Sync>;
+type BannerCallback = std::sync::Arc<dyn Fn(crate::calls::BannerRead) + Send + Sync>;
 type EndedCallback = Box<dyn Fn() + Send + Sync>;
 
 /// Banner observer for tests: [`FakeBannerWatch::untrusted`] acts like Accessibility not granted (nothing
 /// is created) until [`FakeBannerWatch::set_trusted`]; [`FakeBannerWatch::show`] delivers a banner
 /// while it observes; [`FakeBannerWatch::die`] acts like Notification Center ending.
+/// [`FakeBannerWatch::show_read`] delivers a banner with controls; presses are recorded
+/// ([`FakeBannerWatch::presses`]) and answered with [`FakeBannerWatch::set_press_result`].
 #[derive(Default)]
 pub struct FakeBannerWatch {
     untrusted: std::sync::atomic::AtomicBool,
     callback: std::sync::Arc<Mutex<Option<BannerCallback>>>,
     ended: Mutex<Option<EndedCallback>>,
     starts: std::sync::atomic::AtomicUsize,
+    presses: Mutex<Vec<(crate::calls::BannerToken, usize)>>,
+    press_result: Mutex<Option<crate::ScreenError>>,
 }
 
 impl FakeBannerWatch {
@@ -1423,10 +1427,25 @@ impl FakeBannerWatch {
 
     /// A banner appears (ignored when not observing).
     pub fn show(&self, b: crate::banners::Banner) {
+        self.show_read(crate::calls::BannerRead::plain(b));
+    }
+
+    /// A banner with its controls appears (ignored when not observing).
+    pub fn show_read(&self, r: crate::calls::BannerRead) {
         let callback = self.callback.lock().unwrap().clone();
         if let Some(callback) = callback {
-            callback(b);
+            callback(r);
         }
+    }
+
+    /// Presses so far: (token, control index).
+    pub fn presses(&self) -> Vec<(crate::calls::BannerToken, usize)> {
+        self.presses.lock().unwrap().clone()
+    }
+
+    /// Next presses fail with `err` (`None`: they succeed).
+    pub fn set_press_result(&self, err: Option<crate::ScreenError>) {
+        *self.press_result.lock().unwrap() = err;
     }
 
     /// Notification Center ends: observing stops and `ended` is called once.
@@ -1450,6 +1469,22 @@ impl crate::banners::BannerWatch for FakeBannerWatch {
     fn start(
         &self,
         on: Box<dyn Fn(crate::banners::Banner) + Send + Sync>,
+        ended: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<crate::interrupt::WatchGuard> {
+        self.start_reads(Box::new(move |r| on(r.banner)), ended)
+    }
+
+    fn press(&self, token: crate::calls::BannerToken, control: usize) -> Result<()> {
+        self.presses.lock().unwrap().push((token, control));
+        match self.press_result.lock().unwrap().clone() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    fn start_reads(
+        &self,
+        on: Box<dyn Fn(crate::calls::BannerRead) + Send + Sync>,
         ended: Box<dyn Fn() + Send + Sync>,
     ) -> Result<crate::interrupt::WatchGuard> {
         if self.untrusted.load(std::sync::atomic::Ordering::SeqCst) {

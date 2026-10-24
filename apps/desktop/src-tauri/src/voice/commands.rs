@@ -72,6 +72,10 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
                 // « Ifa, oui » / « Ifa, non » on the open card: the core answers it, as a click.
                 // An unverified short answer carries no verified utterance: it never answers a card.
                 let now = std::time::Instant::now();
+                // « Ifa, décroche » / « Ifa, refuse » while a call rings: the core presses it.
+                if crate::calls::route_utterance(&app, &u, now) {
+                    return true;
+                }
                 let routed = crate::voice_confirm::route_utterance(&u, &core, now);
                 if let Some(routed) = routed {
                     if let crate::voice_confirm::Routed::Answered(params) = routed {

@@ -2,14 +2,15 @@
 //! (`com.apple.notificationcenterui`, `AXWindowCreated`), on its own run-loop thread. No
 //! capture, no mouse: the thread sleeps until a banner window appears, waking once a minute
 //! to check that Notification Center still runs. Without Accessibility already granted,
-//! nothing is created (no prompt).
+//! nothing is created (no prompt). The buttons and custom actions of the last few banners are
+//! kept retained, so a call can be answered after it was announced ([`BannerWatch::press`]).
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use objc2_app_kit::NSRunningApplication;
@@ -18,9 +19,8 @@ use objc2_core_foundation::{kCFRunLoopDefaultMode, CFArray, CFRetained, CFRunLoo
 use objc2_foundation::NSString;
 
 use super::ax::{attribute, set_global_timeout, with_timeout};
-use crate::banners::{
-    banners_from_window, Banner, BannerWatch, BANNER_MAX_TEXTS, BANNER_READ_BUDGET_MS,
-};
+use crate::banners::{Banner, BannerWatch, BANNER_READ_BUDGET_MS};
+use crate::calls::{read_banner_window, BannerNode, BannerRead, BannerToken, NodeKind, Press};
 use crate::interrupt::{SliceEnd, WatchGuard};
 use crate::types::Permission;
 use crate::{Result, ScreenError};
@@ -34,11 +34,52 @@ const ELEMENT_TIMEOUT_S: f32 = 0.05;
 const RUN_SLICE_S: f64 = 60.0;
 /// Subrole prefix of one notification element (banner, alert, stack member).
 const NOTIFICATION_SUBROLE: &str = "AXNotificationCenter";
-/// Deepest level of the banner tree read.
-const MAX_DEPTH: usize = 8;
+/// Banner reads whose controls are kept for a later press (a call answered by voice).
+const MAX_HELD: usize = 4;
 
-#[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct MacBannerWatch;
+/// One banner element, read with a short per-element timeout.
+#[derive(Clone)]
+struct MacNode(CFRetained<AXUIElement>);
+
+/// The controls of a recent banner read, pressable from any thread.
+struct Held {
+    token: u64,
+    presses: Vec<Press<MacNode>>,
+}
+
+// SAFETY: AX elements are CoreFoundation objects (thread-safe retain and release); AX requests
+// on them may come from any thread, as `MacAx` does.
+unsafe impl Send for Held {}
+
+#[derive(Default)]
+struct Presses {
+    next: AtomicU64,
+    held: Mutex<VecDeque<Held>>,
+}
+
+impl Presses {
+    /// Keeps the controls of one read; the oldest read is forgotten past [`MAX_HELD`].
+    fn hold(&self, presses: Vec<Press<MacNode>>) -> BannerToken {
+        let token = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if held.len() >= MAX_HELD {
+            held.pop_front();
+        }
+        held.push_back(Held { token, presses });
+        BannerToken(token)
+    }
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct MacBannerWatch {
+    presses: Arc<Presses>,
+}
+
+impl std::fmt::Debug for MacBannerWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MacBannerWatch")
+    }
+}
 
 fn failed(what: &str) -> ScreenError {
     ScreenError::Failed(format!("observation des notifications impossible : {what}"))
@@ -50,6 +91,14 @@ impl BannerWatch for MacBannerWatch {
         on: Box<dyn Fn(Banner) + Send + Sync>,
         ended: Box<dyn Fn() + Send + Sync>,
     ) -> Result<WatchGuard> {
+        self.start_reads(Box::new(move |r| on(r.banner)), ended)
+    }
+
+    fn start_reads(
+        &self,
+        on: Box<dyn Fn(BannerRead) + Send + Sync>,
+        ended: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<WatchGuard> {
         // State read, no prompt.
         if !unsafe { AXIsProcessTrusted() } {
             return Err(ScreenError::PermissionMissing(Permission::Accessibility));
@@ -59,9 +108,10 @@ impl BannerWatch for MacBannerWatch {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel();
         let thread_stop = Arc::clone(&stop);
+        let presses = Arc::clone(&self.presses);
         let handle = std::thread::Builder::new()
             .name("ifa-notifications".into())
-            .spawn(move || run(pid, on, ended, thread_stop, ready_tx))
+            .spawn(move || run(pid, Context { on, presses }, ended, thread_stop, ready_tx))
             .map_err(|_| failed("fil"))?;
         let run_loop = match ready_rx.recv() {
             Ok(Ok(run_loop)) => run_loop,
@@ -81,6 +131,34 @@ impl BannerWatch for MacBannerWatch {
             stop.store(true, Ordering::SeqCst);
             run_loop.stop();
         }))
+    }
+
+    fn press(&self, token: BannerToken, control: usize) -> Result<()> {
+        // State read, no prompt.
+        if !unsafe { AXIsProcessTrusted() } {
+            return Err(ScreenError::PermissionMissing(Permission::Accessibility));
+        }
+        let (node, action) = {
+            let mut held = self.presses.held.lock().unwrap_or_else(|e| e.into_inner());
+            let at = held
+                .iter()
+                .position(|h| h.token == token.0)
+                .ok_or(ScreenError::StaleSnapshot)?;
+            let press = match held[at].presses.get(control) {
+                Some(Press::Default(n)) => (n.clone(), "AXPress".to_string()),
+                Some(Press::Action(n, raw)) => (n.clone(), raw.clone()),
+                None => return Err(ScreenError::InvalidInput("contrôle inconnu".into())),
+            };
+            // A read is pressed once.
+            held.remove(at);
+            press
+        };
+        // SAFETY: element of this banner read; action name from its own list (or AXPress).
+        match unsafe { node.0.perform_action(&CFString::from_str(&action)) } {
+            AXError::Success => Ok(()),
+            AXError::InvalidUIElement => Err(ScreenError::StaleSnapshot),
+            _ => Err(failed("pression")),
+        }
     }
 }
 
@@ -106,7 +184,8 @@ impl SendRunLoop {
 }
 
 struct Context {
-    on: Box<dyn Fn(Banner) + Send + Sync>,
+    on: Box<dyn Fn(BannerRead) + Send + Sync>,
+    presses: Arc<Presses>,
 }
 
 /// Notification Center process `pid` still runs (same user: `kill(pid, 0)` succeeds).
@@ -117,12 +196,12 @@ fn alive(pid: i32) -> bool {
 
 fn run(
     pid: i32,
-    on: Box<dyn Fn(Banner) + Send + Sync>,
+    ctx: Context,
     ended: Box<dyn Fn() + Send + Sync>,
     stop: Arc<AtomicBool>,
     ready: mpsc::Sender<Result<SendRunLoop>>,
 ) {
-    let ctx = Box::into_raw(Box::new(Context { on }));
+    let ctx = Box::into_raw(Box::new(ctx));
     let mut raw: *mut AXObserver = ptr::null_mut();
     // SAFETY: `callback` has the expected signature; `raw` is a valid out pointer.
     let err = unsafe { AXObserver::create(pid, Some(callback), NonNull::from(&mut raw)) };
@@ -191,83 +270,87 @@ unsafe extern "C-unwind" fn callback(
         // SAFETY: `refcon` is the thread's `Context`, alive while registered; the element is
         // valid during the call.
         let (ctx, window) = unsafe { (&*refcon.cast::<Context>(), element.as_ref()) };
-        if let Some((loose, groups)) = window_texts(window) {
-            for b in banners_from_window(&loose, &groups) {
-                (ctx.on)(b);
-            }
+        let deadline = Instant::now() + Duration::from_millis(BANNER_READ_BUDGET_MS);
+        let root = MacNode(with_timeout(CFRetained::from(window), ELEMENT_TIMEOUT_S));
+        let Some(parts) = read_banner_window(root, &|| Instant::now() >= deadline) else {
+            return;
+        };
+        for part in parts {
+            let (controls, presses): (Vec<_>, Vec<_>) = part.controls.into_iter().unzip();
+            let token = (!presses.is_empty()).then(|| ctx.presses.hold(presses));
+            (ctx.on)(BannerRead {
+                banner: part.banner,
+                controls,
+                token,
+            });
         }
     }));
 }
 
-/// Static texts of the banner window in tree order (breadth first): those outside any
-/// notification element, and those of each notification element (subrole
-/// [`NOTIFICATION_SUBROLE`]…, the innermost one wins). `None` when the read was cut by
-/// [`BANNER_MAX_TEXTS`] or [`BANNER_READ_BUDGET_MS`] (checked before each request): a cut read
-/// may split a code from its wording, so nothing of it is used.
-fn window_texts(window: &AXUIElement) -> Option<(Vec<String>, Vec<Vec<String>>)> {
-    let deadline = Instant::now() + Duration::from_millis(BANNER_READ_BUDGET_MS);
-    let string = |el: &AXUIElement, name: &'static str| -> Option<Option<String>> {
-        if Instant::now() >= deadline {
-            return None;
-        }
-        Some(
-            attribute(el, name)
-                .ok()
-                .flatten()
-                .and_then(|v| v.downcast::<CFString>().ok())
-                .map(|s| s.to_string()),
-        )
-    };
-    let mut loose = Vec::new();
-    let mut groups: Vec<Vec<String>> = Vec::new();
-    let mut count = 0;
-    // (element, depth, notification group index)
-    let mut queue: VecDeque<(CFRetained<AXUIElement>, usize, Option<usize>)> = VecDeque::new();
-    queue.push_back((
-        with_timeout(CFRetained::from(window), ELEMENT_TIMEOUT_S),
-        0,
-        None,
-    ));
-    while let Some((el, depth, mut group)) = queue.pop_front() {
-        let role = string(&el, "AXRole")?;
-        if role.as_deref() == Some("AXStaticText") {
-            if let Some(text) = string(&el, "AXValue")? {
-                count += 1;
-                if count > BANNER_MAX_TEXTS {
-                    return None;
-                }
-                match group {
-                    Some(g) => groups[g].push(text),
-                    None => loose.push(text),
-                }
+fn string(el: &AXUIElement, name: &'static str) -> Option<String> {
+    attribute(el, name)
+        .ok()
+        .flatten()
+        .and_then(|v| v.downcast::<CFString>().ok())
+        .map(|s| s.to_string())
+}
+
+/// The banner tree as the shared reader walks it ([`read_banner_window`]): static texts,
+/// buttons, notification elements (subrole [`NOTIFICATION_SUBROLE`]…) and their custom actions.
+impl BannerNode for MacNode {
+    fn kind(&self) -> NodeKind {
+        match string(&self.0, "AXRole").as_deref() {
+            Some("AXStaticText") => NodeKind::Text,
+            Some("AXButton") => NodeKind::Button,
+            _ if string(&self.0, "AXSubrole")
+                .is_some_and(|s| s.starts_with(NOTIFICATION_SUBROLE)) =>
+            {
+                NodeKind::Notification
             }
-            continue;
+            _ => NodeKind::Other,
         }
-        if string(&el, "AXSubrole")?.is_some_and(|s| s.starts_with(NOTIFICATION_SUBROLE)) {
-            groups.push(Vec::new());
-            group = Some(groups.len() - 1);
+    }
+
+    fn text(&self) -> Option<String> {
+        string(&self.0, "AXValue")
+    }
+
+    fn label(&self) -> Option<String> {
+        string(&self.0, "AXTitle")
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| string(&self.0, "AXDescription"))
+    }
+
+    fn custom_actions(&self) -> Vec<String> {
+        let mut raw: *const CFArray = ptr::null();
+        // SAFETY: valid out pointer; the array is returned +1.
+        let err = unsafe { self.0.copy_action_names(NonNull::from(&mut raw)) };
+        let Some(p) = NonNull::new(raw.cast_mut()) else {
+            return Vec::new();
+        };
+        // SAFETY: "Copy" rule; an array of CFString.
+        let names: CFRetained<CFArray<CFString>> =
+            unsafe { CFRetained::cast_unchecked(CFRetained::from_raw(p)) };
+        if err != AXError::Success {
+            return Vec::new();
         }
-        if depth >= MAX_DEPTH {
-            continue;
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        let Some(children) = attribute(&el, "AXChildren")
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    fn children(&self) -> Vec<Self> {
+        let Some(children) = attribute(&self.0, "AXChildren")
             .ok()
             .flatten()
             .and_then(|v| v.downcast::<CFArray>().ok())
         else {
-            continue;
+            return Vec::new();
         };
         // SAFETY: `AXChildren` is an array of `AXUIElement`.
         let children: CFRetained<CFArray<AXUIElement>> =
             unsafe { CFRetained::cast_unchecked(children) };
-        for child in children.iter() {
-            queue.push_back((with_timeout(child, ELEMENT_TIMEOUT_S), depth + 1, group));
-        }
+        children
+            .iter()
+            .map(|c| MacNode(with_timeout(c, ELEMENT_TIMEOUT_S)))
+            .collect()
     }
-    // Empty notification elements (a stack holding others) are not notifications.
-    groups.retain(|g| !g.is_empty());
-    Some((loose, groups))
 }

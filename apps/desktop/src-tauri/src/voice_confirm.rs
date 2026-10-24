@@ -42,7 +42,7 @@ pub struct VerifiedUtterance {
 /// The engine handed the answer over this long after capturing its audio: it lags behind the
 /// microphone (queued frames), and the answer is not taken. Owner session: calibrate on the
 /// slowest machine (voiceprint and transcription run in between).
-const MAX_ENGINE_LAG: Duration = Duration::from_secs(3);
+pub(crate) const MAX_ENGINE_LAG: Duration = Duration::from_secs(3);
 
 impl VerifiedUtterance {
     /// Only for `voice.rs`'s `VoiceEvent::Utterance` arm: `spoken`, the capture span of the
@@ -53,6 +53,16 @@ impl VerifiedUtterance {
             started: spoken.map(|s| s.start),
             heard: spoken.map(|s| s.end),
         }
+    }
+
+    /// What was said (wake word removed).
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// When the owner may have started saying it, and when the engine captured its end.
+    pub(crate) fn span(&self) -> (Option<Instant>, Option<Instant>) {
+        (self.started, self.heard)
     }
 
     #[cfg(test)]

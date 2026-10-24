@@ -56,6 +56,9 @@ const REQUIRED_PATHS = [
   'apps/desktop/src-tauri/src/voice',
   'apps/desktop/src-tauri/src/voice_confirm.rs',
   'apps/desktop/src-tauri/src/banners.rs',
+  'crates/ifa-screen/src/calls.rs',
+  'crates/ifa-screen/src/macos/banners.rs',
+  'crates/ifa-screen/src/windows/toasts.rs',
 ];
 // Modules step 12 adds: scanned as `<m>.rs` and `<m>/**` as soon as either exists.
 const MODULES = [

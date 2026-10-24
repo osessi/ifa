@@ -5,6 +5,7 @@
 
 mod ax;
 mod banners;
+mod calls;
 mod capture;
 mod diff;
 mod geometry;
@@ -26,6 +27,8 @@ pub mod fakes;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
 
 pub use crate::image::{PreparedImage, RawFrame, MAX_IMAGE_BYTES};
 pub use ax::{
@@ -37,6 +40,11 @@ pub use banners::{
     banner_from_texts, banner_has_code, banners_from_window, fold_text, looks_like_code,
     match_banner, Banner, BannerWatch, BannerWatchRule, BANNER_MAX_GROUP_TEXTS, BANNER_MAX_TEXTS,
     BANNER_READ_BUDGET_MS, IFA_APP_NAME,
+};
+pub use calls::{
+    classify_call, read_banner_window, BannerControl, BannerNode, BannerPart, BannerRead,
+    BannerToken, CallBanner, ControlKind, NodeKind, Press, BANNER_MAX_CONTROLS, BANNER_MAX_DEPTH,
+    CALLER_MAX_CHARS, CONTROL_LABEL_MAX_CHARS,
 };
 pub use capture::{
     capture_for_model, front_window, CaptureRequest, CaptureTarget, MaskedCapture, ModelCapture,
@@ -278,15 +286,20 @@ pub fn default_url_opener() -> Box<dyn UrlOpener> {
     }
 }
 
-/// Observer of the notification banners (Notification Center, through Accessibility). Nothing
-/// runs before `start`; without Accessibility already granted, `start` fails with
-/// `PermissionMissing` and creates nothing (no prompt).
+/// Observer of the notification banners (Notification Center through Accessibility on macOS,
+/// notification toasts through UI Automation on Windows). Nothing runs before `start`; on macOS,
+/// without Accessibility already granted, `start` fails with `PermissionMissing` and creates
+/// nothing (no prompt).
 pub fn default_banner_watch() -> Box<dyn BannerWatch> {
     #[cfg(target_os = "macos")]
     {
-        Box::new(macos::banners::MacBannerWatch)
+        Box::new(macos::banners::MacBannerWatch::default())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        Box::new(windows::toasts::ToastWatch::default())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Box::new(UnsupportedBannerWatch)
     }

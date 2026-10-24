@@ -2,6 +2,7 @@
 //! layout, one-time code detection and the owner's watch list. The system observer
 //! ([`BannerWatch`]) is event-driven: no capture, no timer, no mouse.
 
+use crate::calls::{BannerRead, BannerToken};
 use crate::interrupt::WatchGuard;
 use crate::privacy::host_matches;
 use crate::Result;
@@ -378,4 +379,21 @@ pub trait BannerWatch: Send + Sync {
         on: Box<dyn Fn(Banner) + Send + Sync>,
         ended: Box<dyn Fn() + Send + Sync>,
     ) -> Result<WatchGuard>;
+
+    /// As [`BannerWatch::start`], each banner with its pressable controls (incoming calls).
+    /// By default a banner comes with none.
+    fn start_reads(
+        &self,
+        on: Box<dyn Fn(BannerRead) + Send + Sync>,
+        ended: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<WatchGuard> {
+        self.start(Box::new(move |b| on(BannerRead::plain(b))), ended)
+    }
+
+    /// Presses control `control` of the read `token` (a call's accept or decline). The token
+    /// lasts while the banner is on screen; after that, `StaleSnapshot`. Without Accessibility
+    /// already granted, `PermissionMissing` (no prompt).
+    fn press(&self, _token: BannerToken, _control: usize) -> Result<()> {
+        Err(crate::ScreenError::Unsupported)
+    }
 }
