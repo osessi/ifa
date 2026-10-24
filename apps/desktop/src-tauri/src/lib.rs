@@ -29,6 +29,7 @@ pub mod setup;
 pub mod system_events;
 pub mod taps;
 pub mod tray;
+pub mod vitals;
 pub mod voice;
 pub mod voice_confirm;
 pub mod window;
@@ -1390,6 +1391,7 @@ pub fn run() {
                 log::warn!("menu bar item not installed: {e}");
             }
             app.manage(cursor::CursorFollow::default());
+            vitals::start(app.handle());
             app.manage(window::AlertsHeld::default());
             band::install(app.handle());
             window::show_orb_after(app.handle(), Duration::from_secs(3));

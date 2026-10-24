@@ -15,9 +15,12 @@ pub mod folders;
 mod runner;
 mod signals;
 mod unsupported;
+pub mod vitals;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "windows")]
+pub mod windows;
 
 pub use a11y::{A11yPrefs, A11yPrefsSource, FakeA11y, WatchGuard};
 pub use activity::{

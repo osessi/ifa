@@ -15,7 +15,7 @@ log = "0.4"
 libc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSDate", "NSDistributedNotificationCenter", "NSError", "NSPredicate", "NSFileManager", "NSString", "NSURL", "NSValue"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSDate", "NSDistributedNotificationCenter", "NSError", "NSPredicate", "NSFileManager", "NSProcessInfo", "NSString", "NSURL", "NSValue"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSAccessibility", "NSColor", "NSColorSpace", "NSGraphics", "NSRunningApplication", "NSScreen", "NSWorkspace", "objc2-core-foundation"] }
 objc2-local-authentication = { version = "0.3", features = ["LAContext", "block2"] }
 objc2-uniform-type-identifiers = { version = "0.3", features = ["UTType"] }
@@ -23,6 +23,10 @@ core-foundation = "0.10"
 security-framework = "3"
 # Calendar read through EventKit; the permission is asked only from `macos::request`.
 objc2-event-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKTypes"] }
+
+[target.'cfg(windows)'.dependencies]
+# Machine vitals (processor times, power status).
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = "3"

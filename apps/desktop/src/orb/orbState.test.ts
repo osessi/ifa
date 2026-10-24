@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONSULT_TOOLS, orbStateFromAgent, orbStateFromBrain } from './orbState';
+import { CALM, CONSULT_TOOLS, orbStateFromAgent, orbStateFromBrain, parseVitals, vitalsHint } from './orbState';
 import { initialAgentUi, type AgentUiState } from '../agent/agentStore';
 
 describe('orbStateFromBrain', () => {
@@ -65,5 +65,22 @@ describe('orbStateFromAgent', () => {
   it('keeps voice states while the agent is idle', () => {
     expect(orbStateFromAgent(ui({ phase: 'idle' }), 'listening')).toBe('listening');
     expect(orbStateFromAgent(ui({ phase: 'idle' }), 'speaking')).toBe('speaking');
+  });
+});
+
+describe('vitals', () => {
+  it('hover_names_the_cause', () => {
+    expect(vitalsHint(parseVitals({ mood: 'busy', top: 'Awa Editor', battery: null }))).toBe('Le processeur est très occupé (Awa Editor)');
+    expect(vitalsHint(parseVitals({ mood: 'busy' }))).toBe('Le processeur est très occupé');
+    expect(vitalsHint(parseVitals({ mood: 'sleepy', battery: 7 }))).toBe('Batterie presque vide (7 %)');
+    expect(vitalsHint(parseVitals({ mood: 'hot' }))).toBe('L’ordinateur chauffe');
+    expect(vitalsHint(CALM)).toBeNull();
+  });
+
+  it('malformed_payload_reads_calm', () => {
+    expect(parseVitals(null)).toEqual(CALM);
+    expect(parseVitals({ mood: 'angry' })).toEqual(CALM);
+    expect(parseVitals({ mood: 'sleepy', battery: 400 }).battery).toBeNull();
+    expect(parseVitals({ mood: 'busy', top: 'x'.repeat(300) }).top).toHaveLength(40);
   });
 });

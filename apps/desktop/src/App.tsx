@@ -13,7 +13,7 @@ import { dndActive } from './daily/dailyStore';
 import { fmt } from './i18n/format';
 import { DEFAULT_EYES, ORB_EYES_KEY, ORB_REST_KEY, eyesPref, isClick, lookToward, orbTier, restPref, type EyeStyle, type OrbTier, type RestPref } from './orb/look';
 import { onAppearance, useA11y } from './theme/theme';
-import { orbStateFromAgent, type OrbState } from './orb/orbState';
+import { CALM, orbStateFromAgent, parseVitals, vitalsHint, type OrbState } from './orb/orbState';
 import { scheduleErrorExpiry } from './agent/agentStore';
 import { useAgentUi } from './agent/useAgentUi';
 import { INITIAL_VOICE_VIEW, createVoiceStore, orbStateWithVoice, type VoiceView } from './voice/voiceStore';
@@ -183,6 +183,13 @@ export function App() {
       void offDaily.then((f) => f());
       void offStatus.then((f) => f());
     };
+  }, []);
+
+  // The machine's mood (sent on change, and again when the orb starts watching).
+  const [vitals, setVitals] = useState(CALM);
+  useEffect(() => {
+    const off = getCurrentWebviewWindow().listen('orb-vitals', (e) => setVitals(parseVitals(e.payload)));
+    return () => void off.then((f) => f());
   }, []);
 
   // Do-not-disturb state from the core (also sent again when the orb starts watching): the moon.
@@ -385,7 +392,7 @@ export function App() {
   }, [onOpenPanel, openGraph]);
 
   const tier: OrbTier = orbTier(env?.appleSilicon ?? false);
-  const label = [notice ?? voice.tooltip ?? fr.orb.label[shownState], dndOn ? fr.orb.dnd : null, badge > 0 ? fmt(fr.orb.ringing, { n: badge }) : null]
+  const label = [notice ?? voice.tooltip ?? fr.orb.label[shownState], dndOn ? fr.orb.dnd : null, badge > 0 ? fmt(fr.orb.ringing, { n: badge }) : null, vitalsHint(vitals)]
     .filter(Boolean)
     .join(' · ');
   return (
@@ -420,6 +427,7 @@ export function App() {
           tier={tier}
           badge={badge}
           dnd={dndOn}
+          mood={vitals.mood}
         />
       </div>
       {layout && <Crown id="orb-crown" layout={layout} onAction={onCrown} badge={badge} autoFocus={crownByKey} />}

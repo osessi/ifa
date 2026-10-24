@@ -109,6 +109,11 @@ impl CursorFollow {
     }
 }
 
+/// Low Power Mode is on (macOS; never elsewhere yet).
+pub fn low_power() -> bool {
+    native::low_power()
+}
+
 fn env(following: bool, low_power: bool) -> OrbEnv {
     OrbEnv {
         following: following && !low_power,
@@ -248,6 +253,7 @@ pub fn orb_watch(
     state.set(&app, follow);
     // The orb (re)started: it learns the do-not-disturb state it may have missed.
     crate::daily::emit_orb_dnd(&app);
+    crate::vitals::emit_current(&app);
     Ok(env(follow, low_power))
 }
 

@@ -21,6 +21,7 @@ import {
   snapTo,
   stepToward,
   voiceTarget,
+  withMood,
   type EyeStyle,
   type OrbTier,
   type RestPref,
@@ -29,7 +30,7 @@ import {
 } from './look';
 import { Icon } from '../ui/Icon';
 import { OrbFallback } from './OrbFallback';
-import type { OrbState } from './orbState';
+import type { OrbState, VitalsMood } from './orbState';
 import { OrbRenderer } from './renderer';
 
 /** Live inputs written by the orb window (core events) and read by the render loop. */
@@ -105,6 +106,8 @@ interface OrbProps {
   badge?: number;
   /** Do-not-disturb is on: a small moon at the orb's edge. */
   dnd?: boolean;
+  /** The machine's mood (`orb-vitals`), shown at rest only. */
+  mood?: VitalsMood;
   /** A preview (settings tiles, gallery): hidden from assistive tech, no tooltip, no grab cursor. */
   decorative?: boolean;
   /** A preview: no frame while scrolled out of view or while its window is in the background. */
@@ -128,6 +131,7 @@ export function Orb({
   tier = 'low',
   badge = 0,
   dnd = false,
+  mood = 'calm',
   decorative = false,
   pauseUnseen = false,
 }: OrbProps) {
@@ -139,13 +143,13 @@ export function Orb({
   own.current ??= createOrbInput();
   const inp = input ?? own.current;
   // Read by the loop without restarting it.
-  const live = useRef({ state, eyes, rest, reduced: reduceMotion });
-  live.current = { state, eyes, rest, reduced: reduceMotion };
+  const live = useRef({ state, eyes, rest, reduced: reduceMotion, mood });
+  live.current = { state, eyes, rest, reduced: reduceMotion, mood };
   // The high tier steps down for good if this machine cannot hold its frame rate.
   const [stepDown, setStepDown] = useState(false);
   const activeTier: OrbTier = stepDown ? 'low' : tier;
 
-  useEffect(() => inp.wake(), [state, eyes, rest, reduceMotion, inp]);
+  useEffect(() => inp.wake(), [state, eyes, rest, reduceMotion, mood, inp]);
 
   // The accent follows the settings live: the root's `data-accent` (or the macOS accent it carries in
   // its style) changes, the sphere's inks follow.
@@ -225,7 +229,7 @@ export function Orb({
 
     const tick = (now: number) => {
       raf = 0;
-      const { state: s, reduced, rest: restPref, eyes: eyeStyle } = live.current;
+      const { state: s, reduced, rest: restPref, eyes: eyeStyle, mood: m } = live.current;
       const continuous = frameCap(s, reduced, restPref, activeTier);
       const breathing = s === 'sleeping' && continuous > 0;
       // Glides, blinks, happy eyes and the shake still render in a still state, at most at the cursor's own rate.
@@ -251,7 +255,7 @@ export function Orb({
         prevState = s;
       }
 
-      const target = LOOKS[s];
+      const target = withMood(LOOKS[s], s, m);
       const cursor: Vec2 = reduced ? [0, 0] : (inp.cursor ?? [0, 0]);
       const look = lookAt(s, cursor, inp.gaze);
       const running = continuous > 0;

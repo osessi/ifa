@@ -27,7 +27,14 @@
       "memory": "Ma mémoire…",
       "graph": "Ma mémoire en 3D"
     },
-    "memoryRefused": "Mémoire non déverrouillée"
+    "memoryRefused": "Mémoire non déverrouillée",
+    "vitals": {
+      "busy": "Le processeur est très occupé",
+      "busyApp": "Le processeur est très occupé ({app})",
+      "hot": "L’ordinateur chauffe",
+      "sleepy": "Batterie presque vide",
+      "sleepyLevel": "Batterie presque vide ({n} %)"
+    }
   },
   "tray": {
     "talk": "Parler à Ifa",

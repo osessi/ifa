@@ -10,6 +10,7 @@ import {
   frameCap,
   isClick,
   shouldStepDown,
+  withMood,
   STEP_DOWN_WINDOW,
   initialUniforms,
   isAnimated,
@@ -269,5 +270,25 @@ describe('settings and colours', () => {
     expect(c![2]).toBeCloseTo(toLinear(128 / 255));
     expect(parseCssRgb('color(display-p3 1 0 0)')).not.toBeNull();
     expect(parseCssRgb('nonsense')).toBeNull();
+  });
+});
+
+describe('machine moods', () => {
+  it('moods_show_only_at_rest', () => {
+    const rest = LOOKS.sleeping;
+    expect(withMood(rest, 'sleeping', 'calm')).toBe(rest);
+    const busy = withMood(rest, 'sleeping', 'busy');
+    expect(busy.energy).toBeGreaterThan(rest.energy);
+    expect(busy.squint).toBeGreaterThan(rest.squint);
+    expect(withMood(rest, 'sleeping', 'hot').toneAmt).toBeGreaterThan(0);
+    expect(withMood(rest, 'sleeping', 'sleepy').open).toBeLessThan(1);
+    // An active state keeps its own look.
+    expect(withMood(LOOKS.listening, 'listening', 'hot')).toBe(LOOKS.listening);
+  });
+
+  it('a_mood_adds_no_frames', () => {
+    // The frame rate is the state's: a busy or hot machine never animates a still orb.
+    expect(frameCap('sleeping', false, 'still', 'low')).toBe(0);
+    expect(frameCap('sleeping', true, 'breathe', 'low')).toBe(0);
   });
 });

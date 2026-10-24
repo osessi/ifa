@@ -1,5 +1,7 @@
 import type { BrainStatus } from '@ifa/protocol';
 import type { AgentUiState } from '../agent/agentStore';
+import fr from '../i18n/fr.json';
+import { fmt } from '../i18n/format';
 
 /** Orb states (spec §12). */
 export type OrbState =
@@ -60,5 +62,45 @@ export function orbStateFromAgent(ui: AgentUiState, current: OrbState): OrbState
       return 'sleeping';
     case 'idle':
       return current === 'listening' || current === 'speaking' ? current : 'sleeping';
+  }
+}
+
+/** The machine's mood from the core's vitals (`orb-vitals`). */
+export type VitalsMood = 'calm' | 'busy' | 'hot' | 'sleepy';
+
+export interface OrbVitals {
+  mood: VitalsMood;
+  /** The app keeping the processor busy (busy only). */
+  top: string | null;
+  /** Battery left, % (sleepy only). */
+  battery: number | null;
+}
+
+export const CALM: OrbVitals = { mood: 'calm', top: null, battery: null };
+
+/** An `orb-vitals` payload; anything malformed reads as calm. */
+export function parseVitals(p: unknown): OrbVitals {
+  const o = (p ?? {}) as Record<string, unknown>;
+  const mood = (['calm', 'busy', 'hot', 'sleepy'] as const).find((m) => m === o.mood);
+  if (!mood) return CALM;
+  return {
+    mood,
+    top: typeof o.top === 'string' && o.top.trim() ? o.top.slice(0, 40) : null,
+    battery: typeof o.battery === 'number' && o.battery >= 0 && o.battery <= 100 ? Math.round(o.battery) : null,
+  };
+}
+
+/** What hovering the orb says of the mood (`null` when calm). */
+export function vitalsHint(v: OrbVitals): string | null {
+  const t = fr.orb.vitals;
+  switch (v.mood) {
+    case 'busy':
+      return v.top ? fmt(t.busyApp, { app: v.top }) : t.busy;
+    case 'hot':
+      return t.hot;
+    case 'sleepy':
+      return v.battery !== null ? fmt(t.sleepyLevel, { n: v.battery }) : t.sleepy;
+    case 'calm':
+      return null;
   }
 }

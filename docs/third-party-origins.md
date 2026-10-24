@@ -36,6 +36,8 @@ Copyleft or non-commercial code (for example VoiceInk, GPL-3.0) is never read in
 | `crates/ifa-dictation/tests/paste.rs` (some cases) | Handy `src-tauri/src/paste_tx/mod.rs` tests | `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2025 CJ Pais |
 | `apps/desktop/src-tauri/src/band.rs` (top-centre placement of a never-focused, always-on-top window; notch measure from the auxiliary areas, 184 pt fallback) | Coucou `windows/src-tauri/src/island.rs`, `NotchBuddy/Sources/CoucouKit/IslandScreenGeometry.swift` | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
 | `apps/desktop/src/band/fsm.ts` (states that fold on their own, states held while an answer waits) | Coucou `windows/src/island/fsm.ts`, `NotchBuddy/Sources/App/IslandStateMachine.swift` | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-platform/src/macos/vitals.rs` (processor ticks, internal battery, top process since the last reading) | Coucou `NotchBuddy/Sources/App/MachineVitals.swift` (`cpuTicks`, `readBattery`, `topProcessNames`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-platform/src/vitals.rs` (`display_name`: helpers read as their app) | Coucou `NotchBuddy/Sources/App/MachineVitals.swift` (`displayName`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
 
 ## Licences
 

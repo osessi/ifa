@@ -13,6 +13,7 @@ mod open_policy;
 pub mod request;
 mod signals;
 mod system;
+mod vitals;
 
 pub use a11y::MacA11y;
 pub use activity::MacActivity;
@@ -27,3 +28,4 @@ pub use open_policy::{
 };
 pub use signals::MacSignals;
 pub use system::{check_trash_target, check_user_item, MacSystem};
+pub use vitals::MacVitals;

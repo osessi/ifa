@@ -1,6 +1,6 @@
 import { MOTION } from '../theme/motion';
 import type { AccentPref } from '../theme/theme';
-import type { OrbState } from './orbState';
+import type { OrbState, VitalsMood } from './orbState';
 
 /**
  * The orb's look: the only place with its colours (linear RGB) and the pure rules of its
@@ -152,6 +152,27 @@ export const LOOKS: Record<OrbState, OrbTarget> = {
   error: { ...REST, tone: RED, toneAmt: 0.7, open: 0.35, sat: 0.35 },
   offline: { ...REST, open: 0, dim: 0.55, sat: 0.15 },
 };
+
+const WARM = hex('#ff7a3d');
+
+/**
+ * The machine's mood (`orb-vitals`), shown only at rest: a busy processor quickens the inner flow and
+ * squints the eyes, heat warms the rim, a nearly empty battery half-closes the lids. It never adds a
+ * frame of its own: the resting orb keeps its frame rate (none when still).
+ */
+export function withMood(target: OrbTarget, state: OrbState, mood: VitalsMood): OrbTarget {
+  if (state !== 'sleeping') return target;
+  switch (mood) {
+    case 'busy':
+      return { ...target, energy: 0.35, squint: 0.35 };
+    case 'hot':
+      return { ...target, tone: WARM, toneAmt: 0.6 };
+    case 'sleepy':
+      return { ...target, open: 0.5 };
+    case 'calm':
+      return target;
+  }
+}
 
 /** Where the eyes look: the state's own direction, the card while confirming, else the cursor. */
 export function lookAt(state: OrbState, cursor: Vec2, gaze: Vec2 | null): Vec2 {
