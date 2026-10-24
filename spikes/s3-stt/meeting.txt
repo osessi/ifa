@@ -1,0 +1,22 @@
+Thomas|Bonjour à tous, merci d'être venus. Aujourd'hui, nous faisons le point sur le lancement de la nouvelle boutique en ligne.
+Amélie|Bonjour Thomas. De mon côté, la page d'accueil est presque terminée, il reste les photos des produits à intégrer.
+Jacques|Pour les photos, Koffi m'a envoyé les premières images hier soir. Elles sont belles, mais certaines sont un peu sombres.
+Thomas|D'accord. Est-ce qu'on peut les retoucher avant vendredi, ou faut-il refaire une séance photo ?
+Jacques|Je pense qu'une retouche suffit. Je peux m'en occuper demain matin, ça me prendra deux ou trois heures.
+Amélie|Parfait. Ensuite, il faut vérifier les prix. Awa a proposé de baisser le prix du panier découverte à vingt-neuf euros.
+Thomas|C'est une bonne idée pour attirer de nouveaux clients. Mais attention à la marge, elle est déjà assez faible sur ce produit.
+Jacques|On pourrait compenser avec les frais de livraison. Au-dessus de cinquante euros, la livraison reste gratuite, sinon elle coûte quatre euros quatre-vingt-dix.
+Amélie|Je note. Je mettrai à jour le tableau des prix cet après-midi et je l'enverrai à tout le monde.
+Thomas|Très bien. Passons maintenant à la communication. Où en est la lettre d'information ?
+Amélie|Le texte est rédigé. Il annonce l'ouverture pour le lundi trois novembre, avec une remise de dix pour cent la première semaine.
+Jacques|Il faudrait aussi prévenir nos partenaires à Cotonou et à Lyon. Ils attendent cette nouvelle depuis le printemps.
+Thomas|Oui, je les appellerai jeudi. Jacques, peux-tu me préparer la liste des contacts avec leurs numéros de téléphone ?
+Jacques|Bien sûr, je te l'envoie avant midi.
+Amélie|Une dernière question : qui s'occupe du service client pendant la première semaine ? Il risque d'y avoir beaucoup de messages.
+Thomas|Je propose qu'on se relaie. Le matin, ce sera moi, l'après-midi Amélie, et le samedi Jacques.
+Jacques|Ça me va. Par contre, je serai absent le samedi huit, il faudra trouver quelqu'un pour me remplacer ce jour-là.
+Amélie|Je peux prendre ce samedi-là, aucun problème.
+Thomas|Merci. Pour résumer : Jacques retouche les photos, Amélie met à jour les prix et envoie la lettre, et j'appelle les partenaires jeudi.
+Amélie|Et on se retrouve lundi prochain à dix heures pour la dernière vérification avant l'ouverture.
+Jacques|Parfait, bonne journée à tous.
+Thomas|Bonne journée, et merci encore pour votre travail.

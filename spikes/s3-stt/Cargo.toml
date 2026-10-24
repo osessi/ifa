@@ -1,0 +1,18 @@
+[package]
+name = "s3-stt-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone: never part of the Ifa workspace.
+[workspace]
+
+[dependencies]
+# The real voice crate: whisper-rs 0.16 (whisper.cpp) + ort rc.11 load-dynamic (ORT 1.23.2 dylib).
+ifa-voice = { path = "../../crates/ifa-voice" }
+# Parakeet v3 runtime; `static` links sherpa-onnx's own ONNX Runtime into the binary.
+sherpa-onnx = { version = "=2.0.0", default-features = false, features = ["static"] }
+hound = "3.5.1"
+
+[profile.release]
+debug = false
