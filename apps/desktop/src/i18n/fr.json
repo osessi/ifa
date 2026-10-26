@@ -2219,6 +2219,7 @@
     "play": "Reprendre",
     "step": "Étape {n} sur {total}",
     "you": "Vous",
+    "manual": "Avancez avec « Suivant » ou les flèches du clavier.",
     "beats": {
       "orb": {
         "title": "Voici Ifa",
@@ -2266,6 +2267,71 @@
       "vitals": {
         "title": "L’orbe sent la machine",
         "say": "Quand l’ordinateur chauffe, peine ou manque de batterie, l’orbe le montre. Survolez-le pour savoir pourquoi."
+      },
+      "notification": {
+        "title": "Vos messages, lus à voix haute",
+        "app": "WhatsApp",
+        "from": "Awa Mensah",
+        "message": "Bonjour ! Le devis est-il prêt ?",
+        "say": "Awa vous a écrit sur WhatsApp : « Bonjour ! Le devis est-il prêt ? » Voulez-vous lui répondre ?",
+        "you": "Oui, réponds-lui que je l’envoie ce soir.",
+        "reply": "Réponse préparée : « Je vous l’envoie ce soir. » Elle part dès que vous l’approuvez."
+      },
+      "web": {
+        "title": "Ifa navigue pour vous",
+        "say": "Ifa ouvre le site, tape la recherche et clique, comme vous le feriez, avec le pointeur à l’écran.",
+        "you": "Trouve des robes en pagne sur la boutique d’Awa.",
+        "address": "boutique-awa.example",
+        "field": "Rechercher",
+        "query": "robe en pagne",
+        "button": "Rechercher",
+        "results": "3 résultats",
+        "result1": "Robe en pagne wax · 35 000 FCFA",
+        "result2": "Robe longue en pagne · 42 000 FCFA",
+        "result3": "Robe courte en pagne · 28 000 FCFA"
+      },
+      "youtube": {
+        "title": "Une vidéo, résumée pour vous",
+        "say": "Ifa ouvre la vidéo sur YouTube, la transcrit, la résume et vous dit ce qui vous sert.",
+        "you": "Résume-moi cette vidéo.",
+        "video": "Vendre en ligne : 5 erreurs à éviter",
+        "channel": "Atelier Commerce · 18 min",
+        "transcribing": "Transcription…",
+        "line1": "« Première erreur : des photos prises dans le noir. »",
+        "line2": "« Deuxième erreur : aucun prix affiché. »",
+        "summaryLabel": "Résumé",
+        "summary": "Cinq erreurs fréquentes : photos sombres, prix cachés, livraison floue, pas d’avis clients, réponses lentes.",
+        "usefulLabel": "Utile pour vous",
+        "interests": "D’après vos intérêts (inventés pour la démo) : la boutique d’Awa, le site avec Koffi.",
+        "useful1": "Affichez les prix sur le site que Koffi termine vendredi.",
+        "useful2": "Demandez à Awa des photos à la lumière du jour, comme prévu à la réunion."
+      },
+      "files": {
+        "title": "Vos fichiers, rangés",
+        "say": "Ifa range votre dossier Téléchargements par sujet, puis retrouve ce que vous cherchez.",
+        "folder": "Téléchargements",
+        "tidy": "Après le rangement",
+        "f1": "facture-awa-octobre.pdf",
+        "f2": "IMG_2041.jpg",
+        "f3": "devis-2026-118.pdf",
+        "f4": "contrat-koffi.docx",
+        "f5": "IMG_2042.jpg",
+        "f6": "facture-hebergement.pdf",
+        "invoices": "Factures",
+        "photos": "Photos",
+        "quotes": "Devis",
+        "contracts": "Contrats",
+        "you": "Où est le contrat de Koffi ?",
+        "found": "Dans Téléchargements/Contrats : contrat-koffi.docx."
+      },
+      "memory": {
+        "title": "Votre mémoire, en 3D",
+        "say": "Les personnes, les lieux et les moments que vous avez confiés à Ifa, reliés entre eux. Elle reste chiffrée, sur votre ordinateur."
+      },
+      "legba": {
+        "title": "Legba vous demande votre accord",
+        "say": "Avant une action sensible, comme envoyer un message, Legba vous montre ce qui va partir. Rien ne part sans votre clic.",
+        "summary": "Envoyer « Je vous l’envoie ce soir. » à Awa Mensah sur WhatsApp"
       },
       "end": {
         "title": "Fin de la démo",

@@ -5,17 +5,33 @@ import fr from '../i18n/fr.json';
 
 // Every call to the core is recorded: the tour must make none (no model, no key, no tool, no write).
 const invoked: string[] = [];
+let reduceMotion = false;
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (cmd: string) => {
     invoked.push(cmd);
-    return null;
+    return cmd === 'a11y_prefs' ? { reduceMotion, increaseContrast: false, reduceTransparency: false, accent: null } : null;
   }),
+}));
+// The graph draws with WebGL, which jsdom lacks: a stand-in that asks the core it was given for a page.
+const graphAnswers: unknown[] = [];
+vi.mock('../graph/hud/GraphView', () => ({
+  GraphView: ({ invoke }: { invoke: (cmd: string, args?: unknown) => Promise<unknown> }) => {
+    void invoke('memory_graph', { params: { limit: 10 } }).then((r) => graphAnswers.push(r));
+    return <div role="img" aria-label="graph" />;
+  },
 }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => undefined) }));
 vi.mock('@tauri-apps/api/webviewWindow', () => ({
   getCurrentWebviewWindow: () => ({ listen: vi.fn(async () => () => undefined) }),
 }));
 
+vi.stubGlobal(
+  'ResizeObserver',
+  class {
+    observe() {}
+    disconnect() {}
+  },
+);
 HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
   this.open = true;
 };
@@ -34,6 +50,8 @@ const sentByTour = (from = 0) => invoked.slice(from).filter((c) => !READ_ONLY.ha
 
 beforeEach(() => {
   invoked.length = 0;
+  graphAnswers.length = 0;
+  reduceMotion = false;
   localStorage.clear();
   sessionStorage.clear();
 });
@@ -45,7 +63,9 @@ afterEach(() => {
 describe('demo mode', () => {
   it('demo_script_covers_features', () => {
     const ids = SCRIPT.map((s) => s.id);
-    for (const f of ['orb', 'dictation', 'meeting', 'drop', 'zone', 'call', 'vitals'] as const) expect(ids).toContain(f);
+    const scenes = ['orb', 'ask', 'notification', 'dictation', 'meeting', 'web', 'youtube', 'drop', 'files', 'zone', 'call', 'memory', 'legba', 'vitals'] as const;
+    for (const f of scenes) expect(ids).toContain(f);
+    expect(new Set(ids).size).toBe(ids.length);
     const meeting = Object.values(t.beats.meeting).join(' ');
     expect(meeting).toContain('Awa');
     expect(meeting).toContain('Koffi');
@@ -65,16 +85,50 @@ describe('demo mode', () => {
     expect(sentByTour()).toEqual([]);
     expect(localStorage.length + sessionStorage.length).toBe(0);
     expect(document.cookie).toBe('');
+    // The memory step's graph got its pages from the synthetic memory, not from the core.
+    expect(graphAnswers.length).toBeGreaterThan(0);
+    expect((graphAnswers[0] as { nodes: unknown[] }).nodes.length).toBeGreaterThan(0);
   });
 
-  it('demo_band_buttons_never_reach_the_core', () => {
+  it('demo_reduced_motion_steps_only_on_click_or_arrows', async () => {
+    reduceMotion = true;
+    vi.useFakeTimers();
+    render(<DemoTour onExit={() => undefined} />);
+    await act(async () => undefined);
+    const title = () => screen.getByRole('heading', { level: 2 }).textContent;
+    await act(async () => void vi.advanceTimersByTime(60_000));
+    expect(title()).toBe(SCRIPT[0]!.title);
+    expect(document.querySelector('.demo-foot')!.textContent).toContain(t.manual);
+    expect(screen.queryByRole('button', { name: t.pause })).toBeNull();
+    const dialog = document.querySelector('dialog.demo-tour')!;
+    fireEvent.keyDown(dialog, { key: 'ArrowRight' });
+    expect(title()).toBe(SCRIPT[1]!.title);
+    fireEvent.keyDown(dialog, { key: 'ArrowLeft' });
+    expect(title()).toBe(SCRIPT[0]!.title);
+    fireEvent.click(screen.getByRole('button', { name: t.next }));
+    expect(title()).toBe(SCRIPT[1]!.title);
+    expect(sentByTour()).toEqual([]);
+  });
+
+  it('demo_controls_that_reach_the_core_are_inert', () => {
     render(<DemoTour onExit={() => undefined} />);
     const next = screen.getByRole('button', { name: t.next });
-    while (screen.getByRole('heading', { level: 2 }).textContent !== t.beats.call.title) fireEvent.click(next);
-    // The call card's buttons sit in an inert frame: no click or focus reaches them in the webview.
-    const card = document.querySelector('.demo-band')!;
-    expect(card.hasAttribute('inert')).toBe(true);
-    expect(card.querySelectorAll('button').length).toBeGreaterThan(0);
+    const reach = (title: string) => {
+      while (screen.getByRole('heading', { level: 2 }).textContent !== title) fireEvent.click(next);
+    };
+    // The call card's and Legba's buttons sit in inert frames: no click or focus reaches them in the webview.
+    for (const [title, frame] of [
+      [t.beats.call.title, '.demo-band'],
+      [t.beats.memory.title, '.demo-graph'],
+      [t.beats.legba.title, '.demo-legba'],
+    ] as const) {
+      reach(title);
+      const el = document.querySelector(frame)!;
+      expect(el.hasAttribute('inert'), frame).toBe(true);
+    }
+    expect(document.querySelectorAll('.demo-legba button').length).toBeGreaterThan(0);
+    // Everything else the tour draws is plain text: no field or button outside its own controls.
+    expect(document.querySelectorAll('.demo-text button, .demo-text input').length).toBe(document.querySelectorAll('.demo-legba button').length);
   });
 
   it('demo_exit_restores_normal_state', async () => {

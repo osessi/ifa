@@ -139,3 +139,135 @@
   resize: none;
   font: var(--text-body);
 }
+
+.demo-card,
+.demo-video {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+}
+
+.demo-card p,
+.demo-video p {
+  margin: var(--space-1) 0 0;
+  color: var(--text-2);
+}
+
+.demo-video {
+  align-items: center;
+  padding: var(--space-5) var(--space-4);
+  background: var(--band-ink);
+  color: var(--band-text);
+}
+
+.demo-video p {
+  color: var(--band-text-2);
+}
+
+.demo-note + .demo-note,
+.demo-video + .demo-note {
+  margin-top: var(--space-3);
+}
+
+/* A made-up browser window: address bar, a search field, results, and Ifa's pointer. */
+.demo-browser {
+  overflow: hidden;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-m);
+}
+
+.demo-address {
+  padding: var(--space-1) var(--space-3);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: var(--text-footnote);
+}
+
+.demo-page {
+  position: relative;
+  min-height: 150px;
+  padding: var(--space-4);
+}
+
+.demo-search {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.demo-input {
+  flex: 1;
+  padding: var(--space-1) var(--space-2);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-s);
+}
+
+.demo-go {
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-s);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.demo-go[data-pressed] {
+  background: var(--fill-strong);
+  color: var(--text);
+}
+
+.demo-results {
+  margin: var(--space-3) 0 0;
+  padding-left: var(--space-4);
+}
+
+.demo-pointer {
+  position: absolute;
+  color: var(--text);
+  transition: top var(--dur-slow) var(--ease-standard), left var(--dur-slow) var(--ease-standard);
+  pointer-events: none;
+}
+
+.demo-pointer[data-at='start'] {
+  top: 110px;
+  left: 80%;
+}
+
+.demo-pointer[data-at='field'] {
+  top: 30px;
+  left: 30%;
+}
+
+.demo-pointer[data-at='button'] {
+  top: 30px;
+  left: calc(100% - 56px);
+}
+
+.demo-pointer[data-at='result'] {
+  top: 84px;
+  left: 25%;
+}
+
+
+.demo-files {
+  margin: var(--space-1) 0 var(--space-2);
+  padding-left: var(--space-4);
+  font: var(--text-footnote);
+}
+
+.demo-files [data-found] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.demo-graph {
+  position: relative;
+  height: 280px;
+  overflow: hidden;
+  border-radius: var(--radius-m);
+}
+
+/* The graph fills its own window; here it fills its frame. */
+.demo-graph .graph-view {
+  position: absolute;
+}
