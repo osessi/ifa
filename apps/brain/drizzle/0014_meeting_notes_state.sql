@@ -1,0 +1,1 @@
+ALTER TABLE `meetings` ADD `notes_state` text DEFAULT 'done' NOT NULL;

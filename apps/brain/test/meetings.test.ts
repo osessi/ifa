@@ -13,6 +13,7 @@ import {
   listMeetings,
   meetingMarkdown,
   renameSpeaker,
+  resumeMeetingNotes,
   addMeetingTasks,
   type MeetingDeps,
 } from '../src/meetings/service.js';
@@ -53,9 +54,11 @@ function env(
     settings?: Record<string, unknown>;
     model?: FakeModel | null;
     local?: FakeModel | null;
+    /** The same folder twice: the same database after a restart. */
+    dir?: string;
   } = {},
 ) {
-  const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
+  const db = openDatabase(join(o.dir ?? tmp(), 'ifa.db'), KEY_A);
   dbs.push(db);
   for (const [k, v] of Object.entries(o.settings ?? {})) setSetting(db, k, v);
   const online = o.model === undefined ? new FakeModel([answer(JSON.stringify(SUMMARY))]) : o.model;
@@ -251,6 +254,41 @@ describe('meeting notes', () => {
     expect(getMeeting(t.db, ready().id)!.tasks).toHaveLength(2);
     expect(t.online!.calls).toBe(1);
     expect(episodes(t.db)).toHaveLength(1);
+  });
+
+  it('summary_resumes_after_restart', async () => {
+    const dir = tmp();
+    // The brain stops while the model writes the summary: the core already deleted the audio.
+    const first = env({ dir, model: new FakeModel([() => new Promise<CompleteResult>(() => {})]) });
+    void ingestMeeting(ready(), first.deps).done;
+    expect(episodes(first.db)).toHaveLength(1);
+    first.db.close();
+    dbs.splice(dbs.indexOf(first.db), 1);
+    // A new brain: the same database opened again.
+    const second = env({ dir });
+    await resumeMeetingNotes(second.deps);
+    const note = getMeeting(second.db, ready().id)!;
+    expect(note.summary).toBe(SUMMARY.summary);
+    expect(note.tasks).toHaveLength(2);
+    expect(episodes(second.db)).toHaveLength(1);
+    // Done once: the next start asks no model.
+    await resumeMeetingNotes(second.deps);
+    expect(second.online!.calls).toBe(1);
+  });
+
+  it('a failure while storing the episodes stores nothing; the retry stores the note and its notes', async () => {
+    const t = env();
+    let fail = true;
+    t.deps.kick = () => {
+      if (fail) throw new Error('worker gone');
+    };
+    expect(() => ingestMeeting(ready(), t.deps)).toThrow('worker gone');
+    expect(getMeeting(t.db, ready().id)).toBeNull();
+    expect(episodes(t.db)).toEqual([]);
+    fail = false;
+    await ingestMeeting(ready(), t.deps).done;
+    expect(episodes(t.db)).toHaveLength(1);
+    expect(getMeeting(t.db, ready().id)!.summary).toBe(SUMMARY.summary);
   });
 
   it('rename_speaker_updates_episode_and_entities', async () => {

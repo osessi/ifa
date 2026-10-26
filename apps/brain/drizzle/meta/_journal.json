@@ -99,6 +99,13 @@
       "when": 1792848844879,
       "tag": "0013_meetings",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1793027958422,
+      "tag": "0014_meeting_notes_state",
+      "breakpoints": true
     }
   ]
 }

@@ -58,11 +58,12 @@ interface MeetingRow {
   decisionsJson: string;
   tasksJson: string;
   localOnly: number;
+  notesState: 'pending' | 'done';
 }
 
 const COLUMNS = `id, title, app, started_at AS startedAt, seconds, system_state AS systemState, voices, speakers_json AS speakersJson,
   names_json AS namesJson, lines_json AS linesJson, gaps_json AS gapsJson, summary, decisions_json AS decisionsJson,
-  tasks_json AS tasksJson, local_only AS localOnly`;
+  tasks_json AS tasksJson, local_only AS localOnly, notes_state AS notesState`;
 
 function row(db: Db, id: string): MeetingRow | null {
   return (db.raw.prepare(`SELECT ${COLUMNS} FROM meetings WHERE id = ?`).get(id) as MeetingRow | undefined) ?? null;
@@ -173,12 +174,14 @@ function episodeIds(db: Db, id: string): string[] {
 async function finishNotes(id: string, deps: MeetingDeps): Promise<void> {
   const m = row(deps.db, id);
   if (!m) return;
+  // Cleared once the attempt ran to its end (a summary or none); a brain stopped meanwhile leaves it to `resumeMeetingNotes`.
+  const settle = () => void deps.db.raw.prepare("UPDATE meetings SET notes_state = 'done' WHERE id = ?").run(id);
   const policy = sourcePolicy(deps.settings, MEETINGS_SOURCE);
-  if (policy === 'refuse') return;
+  if (policy === 'refuse') return settle();
   const lines: MeetingLine[] = JSON.parse(m.linesJson);
   const localOnly = m.localOnly === 1 || policy !== 'online';
   const answer = await summarize(transcriptText(lines, JSON.parse(m.namesJson), false).join('\n'), localOnly, id, deps);
-  if (!answer || !row(deps.db, id)) return;
+  if (!answer || !row(deps.db, id)) return settle();
   const title = m.title ?? MEETINGS_FR.untitled;
   const tasks: MeetingTask[] = answer.tasks
     .map((t) => ({
@@ -189,7 +192,7 @@ async function finishNotes(id: string, deps: MeetingDeps): Promise<void> {
     }))
     .filter((t) => t.title);
   deps.db.raw
-    .prepare('UPDATE meetings SET summary = ?, decisions_json = ?, tasks_json = ? WHERE id = ?')
+    .prepare("UPDATE meetings SET summary = ?, decisions_json = ?, tasks_json = ?, notes_state = 'done' WHERE id = ?")
     .run(cleanText(answer.summary), JSON.stringify(answer.decisions.map(cleanText)), JSON.stringify(tasks), id);
   const n = tasks.length;
   deps.feed?.({
@@ -236,44 +239,69 @@ export function addMeetingTasks(id: string, which: number | 'all', deps: Meeting
  * The same meeting sent again (the core retrying after a crash) is not stored twice.
  */
 export function ingestMeeting(p: MeetingReady, deps: MeetingDeps): { id: string; done: Promise<void> } {
-  if (row(deps.db, p.id)) return { id: p.id, done: Promise.resolve() };
+  const known = row(deps.db, p.id);
+  if (known) return { id: p.id, done: known.notesState === 'pending' ? notes(p.id, deps) : Promise.resolve() };
   const policy = sourcePolicy(deps.settings, MEETINGS_SOURCE);
   const lines = boundLines(p.lines);
   const title = p.title ? cleanText(p.title).slice(0, 200) || null : null;
-  deps.db.raw
-    .prepare(
-      `INSERT INTO meetings (id, title, app, started_at, seconds, system_state, voices, speakers_json, lines_json, gaps_json, local_only, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      p.id,
-      title,
-      p.app,
-      p.startedAt,
-      p.seconds,
-      p.systemState,
-      p.voices,
-      JSON.stringify(p.speakers),
-      JSON.stringify(lines),
-      JSON.stringify(p.gaps),
-      +(policy !== 'online'),
-      deps.now(),
-    );
-  appendAudit(deps.db, {
-    actor: 'user',
-    action: 'meeting.stored',
-    payload: {
-      id: p.id,
-      seconds: Math.round(p.seconds),
-      lines: lines.length,
-      speakers: p.speakers.length,
-      systemState: p.systemState,
-      voices: p.voices,
-    },
-  });
-  storeEpisodes(row(deps.db, p.id)!, deps);
-  const done = finishNotes(p.id, deps).catch((e) => log.warn('meeting notes not finished:', e instanceof Error ? e.name : 'error'));
-  return { id: p.id, done };
+  // The note and its episodes together: a failure stores neither, so the core's retry stores both.
+  deps.db.raw.transaction(() => {
+    deps.db.raw
+      .prepare(
+        `INSERT INTO meetings (id, title, app, started_at, seconds, system_state, voices, speakers_json, lines_json, gaps_json, local_only, created_at, notes_state)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+      )
+      .run(
+        p.id,
+        title,
+        p.app,
+        p.startedAt,
+        p.seconds,
+        p.systemState,
+        p.voices,
+        JSON.stringify(p.speakers),
+        JSON.stringify(lines),
+        JSON.stringify(p.gaps),
+        +(policy !== 'online'),
+        deps.now(),
+      );
+    appendAudit(deps.db, {
+      actor: 'user',
+      action: 'meeting.stored',
+      payload: {
+        id: p.id,
+        seconds: Math.round(p.seconds),
+        lines: lines.length,
+        speakers: p.speakers.length,
+        systemState: p.systemState,
+        voices: p.voices,
+      },
+    });
+    storeEpisodes(row(deps.db, p.id)!, deps);
+  })();
+  return { id: p.id, done: notes(p.id, deps) };
+}
+
+/** Summaries in flight per database, so a resume or a retry never runs one twice. */
+const inFlight = new WeakMap<Db, Map<string, Promise<void>>>();
+
+function notes(id: string, deps: MeetingDeps): Promise<void> {
+  let running = inFlight.get(deps.db);
+  if (!running) inFlight.set(deps.db, (running = new Map()));
+  const busy = running.get(id);
+  if (busy) return busy;
+  const done = finishNotes(id, deps)
+    .catch((e) => log.warn('meeting notes not finished:', e instanceof Error ? e.name : 'error'))
+    .finally(() => running.delete(id));
+  running.set(id, done);
+  return done;
+}
+
+/** At brain start: the summaries a stopped brain left unfinished (the audio is gone, the transcript is not). */
+export async function resumeMeetingNotes(deps: MeetingDeps): Promise<void> {
+  const pending = deps.db.raw.prepare("SELECT id FROM meetings WHERE notes_state = 'pending' ORDER BY started_at").all() as { id: string }[];
+  // One at a time: a local model summarises one meeting at once.
+  for (const { id } of pending) await notes(id, deps);
 }
 
 /** « p1 » is « Paul »: the note says so, and the memory episodes are written again with the name. */

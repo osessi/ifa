@@ -29,7 +29,7 @@ import { FILES_FR } from './files/phrases.fr.js';
 import { answered as callAnswered, ringing as callRinging } from './calls/ringing.js';
 import { polishDictation } from './dictation/polish.js';
 import { MeetingCalendar } from './meetings/calendar.js';
-import { addMeetingTasks, deleteMeeting, getMeeting, ingestMeeting, listMeetings, meetingMarkdown, renameSpeaker, type MeetingDeps } from './meetings/service.js';
+import { addMeetingTasks, deleteMeeting, getMeeting, ingestMeeting, listMeetings, meetingMarkdown, renameSpeaker, resumeMeetingNotes, type MeetingDeps } from './meetings/service.js';
 import { recordSessions } from './memory/activity.js';
 import type { MemoryService } from './memory/service.js';
 import { IntentBus } from './triggers/bus.js';
@@ -285,7 +285,12 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     server.markInitialized();
     // En arrière-plan, après la réponse : palier, modèle local (chargé s'il est résident).
     setImmediate(() => {
-      void service.start().catch(() => {});
+      // Then the meeting summaries a stopped brain left unfinished, once `start` loaded the local model.
+      void service
+        .start()
+        .catch(() => {})
+        .then(() => resumeMeetingNotes(meetingDeps()))
+        .catch((e) => log.warn('meeting notes not resumed:', e instanceof Error ? e.name : 'error'));
       dailyService.start();
       // Calendar meetings with a video link: the core may propose to record them.
       new MeetingCalendar({ server, settings: settingsFromDb(opened), now: Date.now }).start();

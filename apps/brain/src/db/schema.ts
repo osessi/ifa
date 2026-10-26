@@ -550,6 +550,8 @@ export const meetings = sqliteTable(
     tasksJson: text('tasks_json').notNull().default('[]'),
     localOnly: flag('local_only'),
     createdAt: integer('created_at').notNull(),
+    /** `pending` until the summary attempt ran to its end: a brain stopped meanwhile resumes it at start. */
+    notesState: text('notes_state').notNull().default('done'),
   },
   (t) => [index('meetings_started_at_idx').on(t.startedAt)],
 );
