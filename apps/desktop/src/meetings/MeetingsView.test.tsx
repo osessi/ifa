@@ -142,6 +142,16 @@ describe('meetings window', () => {
     await waitFor(() => expect(calls('meeting_waiting_act')).toEqual([{ id: 'b2', keep: true }, { id: 'b2', keep: false }]));
   });
 
+  it('a click refused while Ifa acts on screen keeps the view unlocked', async () => {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await openNote();
+    vi.mocked(invoke).mockImplementationOnce(async () => Promise.reject('busy'));
+    fireEvent.click(screen.getByRole('button', { name: 'Tout ajouter' }));
+    expect(await screen.findByRole('status')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Déverrouiller' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Résumé' })).toBeTruthy();
+  });
+
   it('a_locked_view_shows_nothing', async () => {
     const { invoke } = await import('@tauri-apps/api/core');
     vi.mocked(invoke).mockImplementationOnce(async () => Promise.reject('locked'));

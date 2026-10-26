@@ -19,11 +19,12 @@ pub const MEETINGS_LABEL: &str = "meetings";
 const MEETINGS_OPENERS: [&str; 2] = ["panel", MEETINGS_LABEL];
 
 /// A click counts only with no synthetic input of Ifa's own (screen control, paste) right now.
+/// `busy`, never `refused`: the meetings window reads `refused` as its lock.
 fn owner_click(core: &CoreApi) -> Result<(), String> {
     if core.screen().input_quiet(Instant::now()) {
         Ok(())
     } else {
-        Err("refused".into())
+        Err("busy".into())
     }
 }
 
