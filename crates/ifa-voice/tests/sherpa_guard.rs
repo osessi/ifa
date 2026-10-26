@@ -75,3 +75,22 @@ fn lib_dir_needs_the_matching_stamp() {
     fs::write(dir.path().join(STAMP), "abc\n").unwrap();
     assert_eq!(check(FILE, "abc", Some(&lib), None, &[]), Ok(()));
 }
+
+#[test]
+fn stamped_target_cache_passes_without_variables() {
+    let dir = tempdir("d");
+    let cache = dir.path().join("target/sherpa-onnx-prebuilt");
+    let lib = cache.join("sherpa-test-lib/lib");
+    fs::create_dir_all(&lib).unwrap();
+    let caches = cache_roots(&dir.path().join("target/debug/build"), None);
+    assert_eq!(caches, vec![cache.clone()]);
+    // Extracted by sherpa-onnx-sys's own unchecked download: no stamp.
+    let err = check(FILE, "abc", None, None, &caches).unwrap_err();
+    assert!(err.contains("fetch-models.mjs --sherpa-libs"), "{err}");
+    fs::write(cache.join("sherpa-test-lib").join(STAMP), "abc\n").unwrap();
+    assert_eq!(check(FILE, "abc", None, None, &caches), Ok(()));
+    // Another cache sherpa-onnx-sys could use instead must be stamped too.
+    let other = dir.path().join("other/sherpa-onnx-prebuilt");
+    fs::create_dir_all(&other).unwrap();
+    assert!(check(FILE, "abc", None, None, &[cache, other]).is_err());
+}

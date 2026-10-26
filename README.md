@@ -53,9 +53,16 @@ GGML_NATIVE=OFF GGML_AVX2=ON GGML_FMA=ON GGML_F16C=ON cargo build --release
 
 On macOS, `ifa-voice` links sherpa-onnx's prebuilt static libraries. Their build script would
 download them without a checksum, so every build (debug too) is refused until it links the pinned
-archive (`group: "sherpa"` in `scripts/models.json`). Fetch, check and extract it once, then point the
-build at the extracted libraries; a local, untracked `.cargo/config.toml` keeps the variable for
-`cargo` and for `pnpm --filter @ifa/desktop bundle` (which runs `cargo` through `tauri build`):
+archive (`group: "sherpa"` in `scripts/models.json`). Fetch, check and extract it once per target
+folder (`pnpm --filter @ifa/desktop bundle` does it itself; the build error names the command):
+
+```sh
+node scripts/fetch-models.mjs --sherpa-libs   # into <cargo target dir>/sherpa-onnx-prebuilt
+```
+
+sherpa-onnx-sys then reuses those libraries without downloading. It only looks there when the target
+folder is named `target` (the default) or set by `CARGO_TARGET_DIR`. With another `build.target-dir`,
+extract into any folder and keep the printed path in a local, untracked `.cargo/config.toml`:
 
 ```sh
 node scripts/fetch-models.mjs <dir> --sherpa-libs   # prints SHERPA_ONNX_LIB_DIR=<dir>/<archive>/lib

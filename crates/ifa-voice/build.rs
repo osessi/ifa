@@ -49,6 +49,11 @@ fn main() {
     let build_dir = out.ancestors().nth(2).unwrap_or(Path::new("."));
     let target_dir = env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
     let caches = sherpa_guard::cache_roots(build_dir, target_dir.as_deref());
+    let stem = file.strip_suffix(".tar.bz2").unwrap_or(file);
+    for cache in &caches {
+        let stamp = cache.join(stem).join(sherpa_guard::STAMP);
+        println!("cargo:rerun-if-changed={}", stamp.display());
+    }
     if let Err(e) = sherpa_guard::check(
         file,
         sha,

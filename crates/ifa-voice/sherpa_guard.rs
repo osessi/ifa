@@ -47,7 +47,10 @@ pub fn cache_roots(build_dir: &Path, target_dir: Option<&Path>) -> Vec<PathBuf> 
 /// - `SHERPA_ONNX_LIB_DIR` whose parent holds a stamp equal to the pin (it never downloads), or
 /// - `SHERPA_ONNX_ARCHIVE_DIR` holding the archive with the pinned hash, and every existing
 ///   prebuilt cache holding that same archive (a cache filled by an unchecked download is reused
-///   by sherpa-onnx-sys without looking at the archive dir).
+///   by sherpa-onnx-sys without looking at the archive dir), or
+/// - neither variable, and every prebuilt cache (at least one) holding `<stem>/lib` with the
+///   matching stamp: what `fetch-models.mjs --sherpa-libs` extracts into
+///   `<target>/sherpa-onnx-prebuilt`, which sherpa-onnx-sys then reuses without downloading.
 ///
 /// Anything else, debug builds included, is refused.
 pub fn check(
@@ -57,24 +60,19 @@ pub fn check(
     archive_dir: Option<&Path>,
     caches: &[PathBuf],
 ) -> Result<(), String> {
-    const HOW: &str = "run `node scripts/fetch-models.mjs <dir> --sherpa-libs`, then set \
-                       SHERPA_ONNX_LIB_DIR to the path it prints (see README, sherpa-onnx)";
     if let Some(lib) = lib_dir {
-        let stamp = lib.parent().unwrap_or(lib).join(STAMP);
-        let found =
-            fs::read_to_string(&stamp).map_err(|e| format!("{}: {e}; {HOW}", stamp.display()))?;
-        if found.trim() != sha256 {
-            return Err(format!(
-                "{}: libraries not from the pinned archive {file}; {HOW}",
-                lib.display()
-            ));
-        }
-        return Ok(());
+        return stamped(lib, file, sha256);
     }
     let Some(dir) = archive_dir else {
-        return Err(format!(
-            "sherpa-onnx would download its libraries unchecked; {HOW}"
-        ));
+        if caches.is_empty() {
+            return Err(format!(
+                "sherpa-onnx would download its libraries unchecked; {HOW}"
+            ));
+        }
+        let stem = file.strip_suffix(".tar.bz2").unwrap_or(file);
+        return caches
+            .iter()
+            .try_for_each(|cache| stamped(&cache.join(stem).join("lib"), file, sha256));
     };
     let archive = dir.join(file);
     if sha256_hex(&archive)? != sha256 {
@@ -91,6 +89,24 @@ pub fn check(
                 cache.display()
             ));
         }
+    }
+    Ok(())
+}
+
+const HOW: &str = "run `node scripts/fetch-models.mjs --sherpa-libs` (it extracts the pinned \
+                   archive into <target>/sherpa-onnx-prebuilt); with a target folder not named \
+                   `target`, set SHERPA_ONNX_LIB_DIR to the path it prints (see README, sherpa-onnx)";
+
+/// `lib`'s parent holds the stamp our script writes after the archive matched `sha256`.
+fn stamped(lib: &Path, file: &str, sha256: &str) -> Result<(), String> {
+    let stamp = lib.parent().unwrap_or(lib).join(STAMP);
+    let found =
+        fs::read_to_string(&stamp).map_err(|e| format!("{}: {e}; {HOW}", stamp.display()))?;
+    if found.trim() != sha256 {
+        return Err(format!(
+            "{}: libraries not from the pinned archive {file}; {HOW}",
+            lib.display()
+        ));
     }
     Ok(())
 }
