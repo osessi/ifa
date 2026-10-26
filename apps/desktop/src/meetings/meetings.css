@@ -1,0 +1,129 @@
+/* Meetings window (step 12): the memory window's frame, a list, then one note. Every value is a token. */
+
+.meetings h2 {
+  margin: 0 0 var(--space-2);
+  font: var(--text-title2);
+}
+
+.meetings h3 {
+  margin: var(--space-5) 0 var(--space-2);
+  font: var(--text-headline);
+}
+
+.meetings section + h2 {
+  margin-top: var(--space-6);
+}
+
+.meet-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+}
+
+.meet-open {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: default;
+}
+
+.meet-open:hover {
+  background: var(--surface-2);
+}
+
+.meet-note-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.meet-note-head .hint {
+  margin: 0;
+}
+
+.meet-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.meet-text {
+  unicode-bidi: plaintext;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.meet-bullets {
+  margin: 0;
+  padding-inline-start: var(--space-5);
+}
+
+.meet-task {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+}
+
+.meet-speakers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+
+.meet-speaker {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+}
+
+.meet-speaker input {
+  height: var(--control-h);
+  padding: 0 var(--space-2);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--bg);
+}
+
+.meet-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.meet-line {
+  display: grid;
+  grid-template-columns: 4.5em 9em 1fr;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+}
+
+.meet-clock {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.meet-who {
+  color: var(--text-2);
+  font: var(--text-headline);
+  overflow-wrap: anywhere;
+}
+
+.meet-line[data-speaker='me'] .meet-who {
+  color: var(--accent-fg);
+}
+
+.meet-line[data-speaker='ifa'] .meet-text {
+  color: var(--text-2);
+}

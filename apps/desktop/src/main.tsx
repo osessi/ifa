@@ -9,12 +9,12 @@ import './index.css';
 import { startAppearance } from './theme/theme';
 
 /** Toutes les fenêtres chargent le même bundle ; `?view=` choisit la vue (l'orbe par défaut). */
-type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts' | 'band' | 'memory' | 'graph' | 'setup' | 'whatsnew' | 'zone-overlay' | 'zone-editor' | 'gallery';
+type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts' | 'band' | 'memory' | 'graph' | 'setup' | 'whatsnew' | 'zone-overlay' | 'zone-editor' | 'meetings' | 'gallery';
 
 function currentView(): View {
   if (galleryEnabled(import.meta.env.DEV, window.location.search)) return 'gallery';
   const v = new URLSearchParams(window.location.search).get('view');
-  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts', 'band', 'memory', 'graph', 'setup', 'whatsnew', 'zone-overlay', 'zone-editor'];
+  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts', 'band', 'memory', 'graph', 'setup', 'whatsnew', 'zone-overlay', 'zone-editor', 'meetings'];
   return v !== null && known.includes(v) ? (v as View) : 'orb';
 }
 
@@ -48,6 +48,8 @@ const views: Record<View, () => Promise<ComponentType>> = {
   // Zone capture: the overlay over the screen, then the editor (annotate, paste, ask Ifa).
   'zone-overlay': () => import('./zone/ZoneOverlay').then((m) => m.ZoneOverlay),
   'zone-editor': () => import('./zone/ZoneEditor').then((m) => m.ZoneEditor),
+  // Meeting notes, opened from the panel after the memory's unlock.
+  meetings: () => import('./meetings/MeetingsView').then((m) => m.MeetingsView),
   // Dev builds only: every window and state on a fake core, for the owner's visual review.
   gallery: () => (import.meta.env.DEV ? import('./dev/Gallery').then((m) => m.Gallery) : Promise.reject(new Error('dev only'))),
 };

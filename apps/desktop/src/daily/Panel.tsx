@@ -470,6 +470,10 @@ export function Panel() {
             ))}
           </ul>
           <NewTask onAdd={async (title, dueAt) => (await cmd('task_add', { title, dueAt })) !== undefined} />
+          {/* Meeting notes and their proposed tasks (the core asks for the memory's unlock first). */}
+          <Button variant="plain" size="small" onClick={() => void invoke('meetings_open').catch(() => undefined)}>
+            {fr.meetings.open}
+          </Button>
         </Section>
 
         <Section title={fr.daily.panel.automations.title}>

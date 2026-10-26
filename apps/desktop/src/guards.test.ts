@@ -67,6 +67,7 @@ const MODULES = [
     `apps/desktop/src-tauri/src/${m}`,
   ]),
   ...['dictation', 'meetings', 'files', 'calls'].map((m) => `apps/brain/src/${m}`),
+  'apps/desktop/src/meetings',
 ];
 
 const OUTPUT_CALL = new RegExp(

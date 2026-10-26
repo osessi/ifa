@@ -68,7 +68,34 @@ const sttModels = [
   sttModel('whisper_small', 'Whisper small', { engine: 'whisper', licence: 'MIT', installed: true, commands: true, werFr: 13.3, speed: { x: 1.4, measured: true } }),
 ];
 
+/** A meeting with Awa and Koffi: Ifa's own words heard twice (shown once), one task already in the panel. */
+const meetingNote = {
+  id: 'a1', title: 'Point hebdo avec la coopérative', app: 'us.zoom.xos', startedAt: now - 2 * 3600_000, seconds: 2460,
+  systemState: 'capturing', voices: 'ok', localOnly: false,
+  speakers: [{ id: 'me', name: null }, { id: 'p1', name: 'Awa' }, { id: 'p2', name: null }, { id: 'ifa', name: null }],
+  lines: [
+    { speaker: 'p1', start: 3, end: 9, text: 'Bonjour à tous. On commence par les livraisons de la semaine ?' },
+    { speaker: 'me', start: 10, end: 16, text: 'Oui. Le camion part mardi, je prépare le devis pour la coopérative.' },
+    { speaker: 'p2', start: 17, end: 30, text: LONG },
+    { speaker: 'ifa', start: 31, end: 34, text: 'Vous avez un rendez-vous à 15 h.' },
+    { speaker: 'ifa', start: 31.2, end: 34.1, text: 'Vous avez un rendez-vous à 15 h.' },
+    { speaker: 'p1', start: 95, end: 99, text: 'Koffi, vous relancez le transporteur ?' },
+  ],
+  gaps: [],
+  summary: 'La livraison part mardi. Vous préparez le devis ; Koffi relance le transporteur.',
+  decisions: ['Livraison mardi matin', 'Devis envoyé avant jeudi'],
+  tasks: [
+    { title: 'Préparer le devis pour la coopérative', owner: 'Vous', due: '2026-10-29', taskId: null },
+    { title: 'Relancer le transporteur', owner: 'Koffi', due: null, taskId: null },
+    { title: 'Envoyer le compte rendu', owner: 'Vous', due: null, taskId: 't9' },
+  ],
+};
+
 export const answers: Record<string, unknown> = {
+  meetings_list: { items: [{ id: 'a1', title: meetingNote.title, startedAt: meetingNote.startedAt, seconds: 2460, tasks: 3 }, { id: 'b2', title: null, startedAt: now - 3 * day, seconds: 900, tasks: 0 }] },
+  meetings_get: { meeting: meetingNote },
+  meetings_waiting: [{ id: 'c3', startedAt: now - day, seconds: 1260, failed: false }],
+  meetings_markdown: { markdown: '# Point hebdo' },
   setup_state: { step: 'welcome', completed: false },
   voice_status: { state: 'idle', enrolled: true, mic: 'authorized', enrolling: false },
   voice_pack_status: { files: [], missingBytes: 1.1e9, freeBytes: 40e9, downloading: false },

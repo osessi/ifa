@@ -9,6 +9,7 @@ import { INITIAL_BAND, next as bandNext, type BandEvent, type BandKind } from '.
 import { bandSize, type NotchSize } from '../band/layout';
 import { Alerts } from '../daily/Alerts';
 import { Panel } from '../daily/Panel';
+import { MeetingsView } from '../meetings/MeetingsView';
 import { MemoryView } from '../memory/MemoryView';
 import { DropLayer, type Gift } from '../orb/DropLayer';
 import type { DropPhase } from '../orb/dropLook';
@@ -87,6 +88,7 @@ const PAGES: Record<string, Page> = {
   panel: { label: 'Panneau', size: [360, 560] },
   alerts: { label: 'Alertes', size: [320, 200] },
   memory: { label: fr.memory.window, size: [960, 640] },
+  meetings: { label: fr.meetings.window, size: [880, 640] },
   enroll: { label: fr.voice.windows.enroll, size: [560, 560] },
 };
 
@@ -200,6 +202,8 @@ function Window({ page }: { page: string }) {
       return <AlertsWithCards />;
     case 'memory':
       return <MemoryView />;
+    case 'meetings':
+      return <MeetingsView />;
     case 'zone-editor':
       return <ZoneEditorSample />;
     default:

@@ -1844,6 +1844,70 @@
     "empty": "Votre mémoire est encore vide. Parlez avec Ifa, elle se remplira ici.",
     "loadFailed": "Impossible de lire la mémoire."
   },
+  "meetings": {
+    "window": "Mes réunions",
+    "open": "Mes réunions",
+    "title": "Réunions",
+    "empty": "Aucune réunion pour l’instant. Touchez « Réunion » autour de l’orbe pour en enregistrer une.",
+    "untitled": "Réunion du {date}",
+    "duration": "{n} min",
+    "tasksCount": "{n} tâches proposées",
+    "loadFailed": "Impossible de lire vos réunions.",
+    "locked": {
+      "title": "Vos réunions sont verrouillées",
+      "hint": "Elles font partie de votre mémoire : déverrouillez-la avec Touch ID ou votre mot de passe.",
+      "unlock": "Déverrouiller",
+      "refused": "Déverrouillage refusé."
+    },
+    "waiting": {
+      "title": "Réunions interrompues",
+      "interrupted": "Interrompue le {date} : {n} min enregistrées",
+      "failed": "Notes impossibles à préparer, le {date} : {n} min enregistrées",
+      "keep": "Garder",
+      "keepHint": "Ifa prépare les notes avec ce qui a été enregistré.",
+      "discard": "Supprimer",
+      "confirmTitle": "Supprimer cet enregistrement ?",
+      "confirmBody": "Le son de cette réunion sera effacé et ne pourra pas être récupéré."
+    },
+    "note": {
+      "back": "Toutes les réunions",
+      "summary": "Résumé",
+      "decisions": "Décisions",
+      "tasks": "Tâches",
+      "transcript": "Transcription",
+      "speakers": "Participants",
+      "noSummary": "Pas de résumé : aucun modèle n’a pu l’écrire.",
+      "noDecisions": "Aucune décision notée.",
+      "noTasks": "Aucune tâche proposée.",
+      "add": "Ajouter",
+      "addLabel": "Ajouter au panneau : {title}",
+      "added": "Dans le panneau",
+      "addAll": "Tout ajouter",
+      "owner": "Pour {owner}",
+      "due": "pour le {date}",
+      "copy": "Copier en Markdown",
+      "copied": "Notes copiées.",
+      "copyFailed": "Les notes n’ont pas pu être copiées.",
+      "delete": "Supprimer",
+      "confirmTitle": "Supprimer cette réunion ?",
+      "confirmBody": "Les notes et la transcription seront effacées et Ifa les oubliera. Les tâches déjà ajoutées restent dans le panneau.",
+      "rename": "Renommer",
+      "renameLabel": "Nouveau nom pour {speaker}",
+      "save": "Enregistrer",
+      "cancel": "Annuler",
+      "me": "Vous",
+      "ifa": "Ifa",
+      "other": "Intervenant {n}",
+      "refused": "Le son de l’ordinateur n’a pas été enregistré.",
+      "refusedHint": "Seul votre micro figure dans la transcription. Autorisez Ifa à enregistrer le son de l’ordinateur dans les réglages.",
+      "unsupported": "Le son de l’ordinateur ne peut pas être enregistré sur cette version du système : seul votre micro figure dans la transcription.",
+      "settings": "Réglages",
+      "voicesMissing": "Les autres voix ne sont pas séparées : le modèle des voix n’est pas installé.",
+      "voicesCorrupt": "Les autres voix ne sont pas séparées : le modèle des voix est abîmé.",
+      "localOnly": "Gardée sur cet ordinateur",
+      "failed": "L’action n’a pas abouti. Réessayez dans un instant."
+    }
+  },
   "brand": {
     "name": "Ifa"
   },
@@ -1913,7 +1977,8 @@
       "meetingProcessing": "Ifa prépare les notes de la réunion",
       "meetingReady": "Les notes de la réunion sont prêtes",
       "meetingFailed": "Les notes de la réunion n’ont pas pu être préparées",
-      "voicesCorrupt": "Modèle des voix abîmé : les intervenants ne sont pas séparés"
+      "voicesCorrupt": "Modèle des voix abîmé : les intervenants ne sont pas séparés",
+      "meetingWaiting": "Une réunion a été interrompue : gardez-la ou supprimez-la dans « Mes réunions »"
     }
   },
   "whatsNew": {

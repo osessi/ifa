@@ -23,7 +23,7 @@ export const NOTICE_MS = 4000;
 export const SHOWN_IN_FULLSCREEN: readonly BandKind[] = ['call', 'drop', 'dictation', 'meeting'];
 
 /** Why a notice shows (the page words it; never text from outside Ifa). */
-export const NOTICE_KEYS = ['filesReceived', 'folderRefused', 'tooMany', 'tooLarge', 'notFile', 'unavailable', 'updateFailed', 'updateDeferred', 'meetingMic', 'meetingProcessing', 'meetingReady', 'meetingFailed', 'voicesCorrupt'] as const;
+export const NOTICE_KEYS = ['filesReceived', 'folderRefused', 'tooMany', 'tooLarge', 'notFile', 'unavailable', 'updateFailed', 'updateDeferred', 'meetingMic', 'meetingProcessing', 'meetingReady', 'meetingFailed', 'voicesCorrupt', 'meetingWaiting'] as const;
 export type NoticeKey = (typeof NOTICE_KEYS)[number];
 
 /** Where a dictation is (`listening` when absent); the band gets text only as `preview` (live text). */

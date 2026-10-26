@@ -28,7 +28,7 @@ const ALL = leaves(FR);
 
 // Keys read by the core (Rust), not by `src/`: enrollment texts, the calendar prompt (Info.plist), the menu bar.
 // Window titles set in tauri.conf.json, by window label.
-const WINDOW_TITLES: Record<string, string> = { settings: 'prefs.title', memory: 'memory.window', graph: 'graph.window', whatsnew: 'whatsNew.window', 'zone-overlay': 'zone.overlay.label', 'zone-editor': 'zone.editor.title' };
+const WINDOW_TITLES: Record<string, string> = { settings: 'prefs.title', memory: 'memory.window', graph: 'graph.window', whatsnew: 'whatsNew.window', 'zone-overlay': 'zone.overlay.label', 'zone-editor': 'zone.editor.title', meetings: 'meetings.window' };
 const CORE_KEYS = [...Object.values(WINDOW_TITLES), 'voice.enroll.phrases', 'voice.impostorPhrases', 'voice.windows.enroll', 'voice.reenrollReason', 'prefs.calendar.usageDescription', 'prefs.folders.usageDescription', 'zone.chip', ...['talk', 'today', 'graph', 'hideOrb', 'showOrb', 'settings', 'quit', 'meetingStart', 'meetingStop'].map((k) => `tray.${k}`)];
 
 const unwrap = (e: ts.Expression): ts.Expression =>
