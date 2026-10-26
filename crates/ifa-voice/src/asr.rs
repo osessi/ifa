@@ -293,7 +293,9 @@ impl Diarizer {
 }
 
 /// Files already checked against their pins, by (size, modification time): a reload after idle
-/// does not hash 650 MB again, a replaced file is checked again.
+/// does not hash 650 MB again, a replaced file is checked again. By design, a swap that keeps both
+/// size and modification time is not caught: only a local writer of Ifa's own models folder can do
+/// that, and such a writer could change the app itself.
 #[derive(Default)]
 pub(crate) struct Checked(Vec<(PathBuf, u64, SystemTime)>);
 

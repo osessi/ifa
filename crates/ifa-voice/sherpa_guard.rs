@@ -1,5 +1,11 @@
 //! Checks that sherpa-onnx-sys links only the pinned, hash-checked archive. Shared by `build.rs`
 //! and `tests/sherpa_guard.rs` (included with `#[path]`), so it uses std and `sha2` only.
+//!
+//! Cargo may run sherpa-onnx-sys's build script alongside ours: a refused build can still leave an
+//! unchecked download in a prebuilt cache, but nothing is linked, and the next build refuses that
+//! cache (no stamp, or not the pinned archive). The stamp is trusted as written by our script after
+//! the archive's hash matched; the extracted files are not hashed again (whoever can rewrite them
+//! can rewrite the cargo registry too).
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
