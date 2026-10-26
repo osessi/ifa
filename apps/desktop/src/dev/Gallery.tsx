@@ -274,6 +274,7 @@ function AlertsWithCards() {
 /** One event per band state, with invented names (a long one to check the ellipsis). */
 const BAND_SAMPLES: readonly [BandKind, BandEvent][] = [
   ['dictation', { type: 'start', kind: 'dictation' }],
+  ['dictation', { type: 'start', kind: 'dictation', data: { phase: 'listening', preview: 'Rendez-vous avec Koffi demain à quinze heures' } }],
   ['meeting', { type: 'start', kind: 'meeting' }],
   ['drop', { type: 'start', kind: 'drop' }],
   ['call', { type: 'start', kind: 'call', data: { caller: 'Awa Mensah', app: 'FaceTime' } }],

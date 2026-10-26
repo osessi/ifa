@@ -1,0 +1,136 @@
+/* « Dictée »: the owner's lists and the numbers. Tokens only (step 10). */
+
+.dict-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+
+.dict-add input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.dict-add[data-multiline] {
+  align-items: flex-start;
+}
+
+.dict-add[data-multiline] textarea {
+  flex: 2 1 220px;
+}
+
+.dict-add .ui-error {
+  flex-basis: 100%;
+}
+
+.dict-add input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.ui-row .dict-list,
+.ui-row .dict-add {
+  margin-top: var(--space-2);
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.dict-list .list-row:last-child {
+  border-bottom: 0;
+}
+
+.dict-mono {
+  font-family: var(--font-mono);
+  font-size: var(--size-footnote);
+}
+
+.dict-arrow {
+  color: var(--text-3);
+}
+
+.dict-body {
+  white-space: pre-line;
+  font: var(--text-footnote);
+}
+
+/* Dictionary words as chips. */
+.dict-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: 0;
+  padding: var(--space-3) var(--space-3) 0;
+  list-style: none;
+}
+
+.dict-chips:empty {
+  display: none;
+}
+
+.dict-chips li {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px 2px var(--space-2);
+  border-radius: var(--radius-s);
+  background: var(--fill);
+}
+
+.dict-chip-x {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-2);
+  line-height: 1;
+  cursor: default;
+}
+
+.dict-chip-x:hover {
+  background: var(--fill-strong);
+}
+
+/* The numbers: rounded display figures, labels underneath, nothing else. */
+.dict-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3);
+}
+
+.dict-tile {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-m);
+  background: var(--fill);
+}
+
+.dict-tile dd {
+  margin: 0;
+  font: var(--text-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.dict-tile dt {
+  font: var(--text-caption);
+  color: var(--text-2);
+}
+
+.dict-apps {
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+.dict-apps-title {
+  display: block;
+  margin-bottom: var(--space-1);
+  font: var(--text-footnote);
+  color: var(--text-2);
+}

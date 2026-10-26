@@ -24,6 +24,8 @@ const te = fr.triggers.events;
 const ta = p.tasks;
 const mo = fr.modules;
 const st = fr.transcription;
+const dc = fr.dictation;
+const ca = fr.calls;
 
 /** Every setting the window shows, in sidebar order, each with its rendered anchor. */
 export const SETTINGS_INDEX: readonly SettingEntry[] = [
@@ -55,6 +57,22 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { id: 'voice.pack', section: 'voice', label: v.pack.title, keywords: ['micro', 'microphone', 'écoute', 'télécharger', 'modèle vocal', 'Whisper'] },
   { id: 'voice.earcons', section: 'voice', label: sv.earcons, hint: sv.earconsHint, keywords: ['son', 'bip', 'signal', 'silence'] },
 
+  { id: 'dictation.enabled', section: 'dictation', label: dc.enabled, hint: dc.enabledHint, keywords: ['dicter', 'dictée', 'écrire', 'parler', 'voix', 'texte'] },
+  { id: 'dictation.key', section: 'dictation', label: dc.key, hint: dc.keyHint, keywords: ['touche', 'raccourci', 'commande', 'option', 'contrôle', 'clavier'] },
+  { id: 'dictation.hands_free', section: 'dictation', label: dc.handsFree, hint: dc.handsFreeHint, keywords: ['deux fois', 'double', 'sans tenir'] },
+  { id: 'dictation.lang', section: 'dictation', label: dc.lang, keywords: ['langue', 'français', 'anglais'] },
+  { id: 'dictation.model', section: 'dictation', label: dc.model, hint: dc.modelHint, keywords: ['modèle', 'Parakeet', 'Whisper', 'transcription'] },
+  { id: 'dictation.default_style', section: 'dictation', label: dc.defaultStyle, hint: dc.stylesHint, keywords: ['style', 'tel quel', 'naturel', 'soigné'] },
+  { id: 'dictation.fillers', section: 'dictation', label: dc.fillers, hint: dc.fillersHint, keywords: ['euh', 'hésitations', 'mots de remplissage'] },
+  { id: 'dictation.app_styles', section: 'dictation', label: dc.appStyles, hint: dc.appStylesHint, keywords: ['application', 'style', 'terminal', 'mail'] },
+  { id: 'dictation.polish', section: 'dictation', label: dc.polish, hint: dc.polishHint, keywords: ['IA', 'nettoyer', 'corriger', 'reprises', 'ponctuation'] },
+  { id: 'dictation.where', section: 'dictation', label: dc.privacyOpen, keywords: ['local', 'en ligne', 'confidentialité', 'clé'] },
+  { id: 'dictation.mode', section: 'dictation', label: dc.mode, keywords: ['prompt', 'consigne', 'traduire', 'traduction'] },
+  { id: 'dictation.dictionary', section: 'dictation', label: dc.dictionaryGroup, hint: dc.dictionaryHint, keywords: ['mots', 'noms', 'orthographe', 'vocabulaire'] },
+  { id: 'dictation.replacements', section: 'dictation', label: dc.replacementsGroup, hint: dc.replacementsHint, keywords: ['remplacer', 'corriger', 'mot'] },
+  { id: 'dictation.snippets', section: 'dictation', label: dc.snippetsGroup, hint: dc.snippetsHint, keywords: ['extrait', 'signature', 'modèle de texte', 'raccourci texte'] },
+  { id: 'dictation.stats', section: 'dictation', label: dc.statsGroup, hint: dc.statsHint, keywords: ['statistiques', 'mots', 'temps gagné', 'série', 'vitesse'] },
+
   { id: 'transcription.dictation', section: 'transcription', label: st.dictation, hint: st.dictationHint, keywords: ['dicter', 'dictée', 'modèle', 'Parakeet', 'Whisper', 'reconnaissance vocale'] },
   { id: 'transcription.meetings', section: 'transcription', label: st.meetings, hint: st.meetingsHint, keywords: ['réunion', 'enregistrement', 'compte rendu', 'modèle', 'locuteurs'] },
   { id: 'transcription.library', section: 'transcription', label: st.library, hint: st.libraryHint, keywords: ['télécharger', 'modèle', 'Parakeet', 'Canary', 'Nemotron', 'Whisper', 'Moonshine', 'Cohere', 'SenseVoice', 'hors ligne', 'texte en direct'] },
@@ -80,6 +98,8 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { id: 'notifications.channels', section: 'notifications', label: n.title, hint: n.hint, keywords: ['notification', 'message', 'WhatsApp', 'mail', 'canal'] },
   { id: 'notifications.quiet', section: 'notifications', label: n.autoQuiet, hint: n.autoQuietHint, keywords: ['silence', 'réunion', 'plein écran', 'applications'] },
   { id: 'notifications.dnd', section: 'notifications', label: fr.daily.dnd.label, keywords: ['silence', 'pause'] },
+  { id: 'notifications.calls_announce', section: 'notifications', label: ca.announce, hint: ca.announceHint, keywords: ['appel', 'téléphone', 'WhatsApp', 'FaceTime', 'sonnerie'] },
+  { id: 'notifications.calls_answer', section: 'notifications', label: ca.answer, hint: ca.answerHint, keywords: ['appel', 'décrocher', 'refuser', 'voix'] },
 
   { id: 'memory.enabled', section: 'memory', label: m.enabled, keywords: ['souvenir', 'se souvenir', 'ouvrir'] },
   { id: 'memory.extraction', section: 'memory', label: m.extraction, keywords: ['souvenir', 'local', 'automatique'] },

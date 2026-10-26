@@ -79,7 +79,7 @@ describe('settings shell', () => {
       unmount();
     }
     // Allowlist: opening a section only reads; anything that can prompt runs on a click.
-    const readOnly = /^(settings_get|\w+_status|\w+_get|\w+_list\w*|models_catalog|models_local_library|memory_stats|usage_summary|screen_permissions|voice_list_voices|a11y_prefs|taps_hardware)$/;
+    const readOnly = /^(settings_get|\w+_status|\w+_get|\w+_list\w*|models_catalog|models_local_library|memory_stats|dictation_stats|usage_summary|screen_permissions|voice_list_voices|a11y_prefs|taps_hardware)$/;
     expect(calls.length).toBeGreaterThan(0);
     expect(calls.filter((c) => !readOnly.test(c))).toEqual([]);
   });

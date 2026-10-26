@@ -88,8 +88,8 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const own = (r: Record<string, unknown>, k: string) => (Object.hasOwn(r, k) ? r[k] : undefined);
 
 /** Sources with a three-way control: the brain's `KNOWN_SOURCES` without `activity` (always local, step 7). */
-export const SENSITIVE_SOURCES = ['calendar', 'files', 'gmail', 'mail', 'meetings', 'messages', 'screen', 'weather', 'whatsapp'] as const;
-const DEFAULT_POLICY: Readonly<Record<string, SourcePolicy>> = { whatsapp: 'local' };
+export const SENSITIVE_SOURCES = ['calendar', 'dictation', 'files', 'gmail', 'mail', 'meetings', 'messages', 'screen', 'weather', 'whatsapp'] as const;
+const DEFAULT_POLICY: Readonly<Record<string, SourcePolicy>> = { whatsapp: 'local', dictation: 'local' };
 const POLICIES: readonly SourcePolicy[] = ['online', 'local', 'refuse'];
 const STRICTNESS: Readonly<Record<SourcePolicy, number>> = { online: 0, local: 1, refuse: 2 };
 const stricter = (a: SourcePolicy, b: SourcePolicy) => (STRICTNESS[a] >= STRICTNESS[b] ? a : b);
