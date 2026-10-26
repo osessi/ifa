@@ -505,7 +505,7 @@ export const coreMethods = {
     result: z.object({ folders: z.array(z.string().min(1).max(1024)).max(8) }).strict(),
   },
   /**
-   * Opens the memory window or the 3D graph (Touch ID on the core side when the lock is on),
+   * Opens the memory window or the memory graph (Touch ID on the core side when the lock is on),
    * optionally focused on a node or a period. Opens only: no edit, no delete.
    */
   'ui.show_memory': {

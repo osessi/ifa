@@ -67,8 +67,8 @@ describe('constellation (C)', () => {
       expect(l.xy[2 * s + 1]!).toBeGreaterThanOrEqual(AREA.y - 10);
       expect(l.xy[2 * s + 1]!).toBeLessThanOrEqual(AREA.y + AREA.h + 10);
     }
-    // Generous for a loaded CI machine; about 10 ms on a laptop.
-    expect(ms).toBeLessThan(500);
+    // Only catches a runaway layout (about 10 ms on a laptop); the timing itself belongs to the bench.
+    expect(ms).toBeLessThan(5_000);
   });
 
   it('type_filter_removes_hubs_and_hit_finds_dots', () => {

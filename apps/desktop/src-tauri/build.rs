@@ -148,7 +148,6 @@ const COMMANDS: &[&str] = &[
     "graph_open",
     "graph_keepout",
     "graph_focus_take",
-    "graph_cpu_arch",
     "memory_keepalive",
     "updates_status",
     "updates_check",

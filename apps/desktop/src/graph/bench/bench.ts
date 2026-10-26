@@ -26,7 +26,7 @@ type Listen = (event: string, cb: (e: { payload: unknown }) => void) => Promise<
 
 /**
  * A fake core for the bench: `memory_graph` pages (by importance, kinds, range, ids) over `synthGraph`, never a brain
- * and never the lock. The window's own commands (`graph_keepout`, `graph_cpu_arch`) go to `real` when it answers.
+ * and never the lock. The window's own commands (`graph_keepout`) go to `real` when it answers.
  */
 export function benchCore(p: BenchParams, real?: Invoke): { invoke: Invoke; listen: Listen; nodes: number; edges: number } {
   const g = synthGraph({ ...p, seed: 8 });
