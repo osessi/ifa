@@ -566,6 +566,9 @@ export const meetingEpisodes = sqliteTable(
     episodeId: text('episode_id')
       .notNull()
       .references(() => episodes.id, { onDelete: 'cascade' }),
+    /** The transcript lines `[lineFrom, lineTo)` the part holds: a rename never rewrites a forgotten part. */
+    lineFrom: integer('line_from').notNull().default(0),
+    lineTo: integer('line_to').notNull().default(1_000_000),
   },
   (t) => [primaryKey({ columns: [t.meetingId, t.episodeId] })],
 );

@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "4912470a-a22d-47b5-9e25-03242ff1fe09",
+  "id": "b704e754-1f4b-4f1c-82b0-61261ab74b23",
   "prevId": "8ca2a015-5525-4949-a69f-4831ce331651",
   "tables": {
     "activity": {
@@ -1422,6 +1422,22 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "line_from": {
+          "name": "line_from",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "line_to": {
+          "name": "line_to",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 1000000
         }
       },
       "indexes": {},

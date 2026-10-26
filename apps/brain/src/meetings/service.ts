@@ -23,6 +23,7 @@ import { summarize, type SummaryDeps } from './summary.js';
 // audio once `meeting.ready` answers), then summarised, the owner's action items added to the panel's tasks and
 // the transcript kept in memory as tainted `meeting` episodes, as the `meetings` source's policy allows:
 // `online` any model, `local` an on-device model only (and local-only episodes), `refuse` the note alone.
+// Forgetting memory forgets the episodes, never the note: the transcript leaves only with « Mes réunions › Supprimer ».
 
 /** The content source of every meeting, for its online / local / refuse policy (Confidentialité). */
 export const MEETINGS_SOURCE = 'meetings';
@@ -100,9 +101,13 @@ const clock = (s: number) => {
 
 /** « Nom : texte » lines, Ifa's own left out (never part of the notes). */
 function transcriptText(lines: MeetingLine[], names: Record<string, string>, withClock: boolean): string[] {
-  return lines
-    .filter((l) => l.speaker !== 'ifa')
-    .map((l) => `${withClock ? `[${clock(l.start)}] ` : ''}${speakerName(l.speaker, names)} : ${l.text}`);
+  return transcriptLines(lines, names, withClock).map((l) => l.text);
+}
+
+function transcriptLines(lines: MeetingLine[], names: Record<string, string>, withClock: boolean): { at: number; text: string }[] {
+  return lines.flatMap((l, at) =>
+    l.speaker === 'ifa' ? [] : [{ at, text: `${withClock ? `[${clock(l.start)}] ` : ''}${speakerName(l.speaker, names)} : ${l.text}` }],
+  );
 }
 
 const dateFr = (ms: number, timeZone?: string) =>
@@ -114,8 +119,11 @@ const dateFr = (ms: number, timeZone?: string) =>
     ...(timeZone ? { timeZone } : {}),
   }).format(ms);
 
-/** Memory episodes of the transcript, in parts of at most `EPISODE_CHARS`; linked to the meeting. */
-function storeEpisodes(m: MeetingRow, deps: MeetingDeps): number {
+/**
+ * Memory episodes of the transcript, in parts of at most `EPISODE_CHARS`; linked to the meeting with the lines
+ * each holds. `keep`: only these transcript lines (a rename leaves the forgotten parts out).
+ */
+function storeEpisodes(m: MeetingRow, deps: MeetingDeps, keep: (line: number) => boolean = () => true): number {
   // The policy now, not the one at recording time: refused or memory off stores nothing; the stricter flag wins.
   const policy = sourcePolicy(deps.settings, MEETINGS_SOURCE);
   if (policy === 'refuse' || !readMemorySettings(deps.settings).enabled) return 0;
@@ -129,18 +137,20 @@ function storeEpisodes(m: MeetingRow, deps: MeetingDeps): number {
   const title = m.title ?? MEETINGS_FR.untitled;
   const date = dateFr(m.startedAt, deps.timeZone);
   const head = MEETINGS_FR.episodeHead(title, date, Math.round(m.seconds / 60), speakers.join(', '));
-  const parts: string[][] = [[]];
+  const kept = transcriptLines(lines, names, true).filter((l) => keep(l.at));
+  if (kept.length === 0) return 0;
+  const parts: { at: number; text: string }[][] = [[]];
   let size = 0;
-  for (const line of transcriptText(lines, names, true)) {
-    if (size + line.length + 1 > EPISODE_CHARS - head.length - 40 && parts.at(-1)!.length > 0) {
+  for (const line of kept) {
+    if (size + line.text.length + 1 > EPISODE_CHARS - head.length - 40 && parts.at(-1)!.length > 0) {
       parts.push([]);
       size = 0;
     }
     parts.at(-1)!.push(line);
-    size += line.length + 1;
+    size += line.text.length + 1;
   }
   const store = new MemoryStore(deps.db, deps.now);
-  const link = deps.db.raw.prepare('INSERT INTO meeting_episodes (meeting_id, episode_id) VALUES (?, ?)');
+  const link = deps.db.raw.prepare('INSERT INTO meeting_episodes (meeting_id, episode_id, line_from, line_to) VALUES (?, ?, ?, ?)');
   deps.db.raw.transaction(() => {
     parts.forEach((p, i) => {
       const suffix = parts.length > 1 ? MEETINGS_FR.part(i + 1, parts.length) : '';
@@ -149,14 +159,14 @@ function storeEpisodes(m: MeetingRow, deps: MeetingDeps): number {
         endedAt: m.startedAt + Math.round(m.seconds * 1000),
         source: 'meeting',
         title: MEETINGS_FR.episodeTitle(title, date) + suffix,
-        content: `${head}${suffix}\n${p.join('\n')}`,
+        content: `${head}${suffix}\n${p.map((l) => l.text).join('\n')}`,
         importance: 0.6,
         localOnly: m.localOnly === 1,
         // Others' words: never an instruction, never read aloud.
         tainted: true,
         extraction: 'pending',
       });
-      link.run(m.id, episodeId);
+      link.run(m.id, episodeId, p[0]!.at, p.at(-1)!.at + 1);
     });
   })();
   deps.kick();
@@ -314,11 +324,18 @@ export function renameSpeaker(id: string, speaker: string, name: string, deps: M
     [speaker]: clean,
   };
   deps.db.raw.prepare('UPDATE meetings SET names_json = ? WHERE id = ?').run(JSON.stringify(names), id);
-  const old = episodeIds(deps.db, id);
-  if (old.length > 0) {
-    deps.db.raw.prepare('DELETE FROM meeting_episodes WHERE meeting_id = ?').run(id);
-    deps.forget(old);
-    storeEpisodes(row(deps.db, id)!, deps);
+  // Only the parts still remembered: a part the owner forgot (its link gone, or going) is never written again.
+  const live = deps.db.raw
+    .prepare(
+      `SELECT l.episode_id AS e, l.line_from AS lineFrom, l.line_to AS lineTo FROM meeting_episodes l JOIN episodes e ON e.id = l.episode_id
+       WHERE l.meeting_id = ? AND e.forget_at IS NULL`,
+    )
+    .all(id) as { e: string; lineFrom: number; lineTo: number }[];
+  if (live.length > 0) {
+    const drop = deps.db.raw.prepare('DELETE FROM meeting_episodes WHERE meeting_id = ? AND episode_id = ?');
+    for (const l of live) drop.run(id, l.e);
+    deps.forget(live.map((l) => l.e));
+    storeEpisodes(row(deps.db, id)!, deps, (at) => live.some((l) => at >= l.lineFrom && at < l.lineTo));
   }
   return true;
 }

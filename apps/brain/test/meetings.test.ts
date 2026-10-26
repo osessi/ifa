@@ -323,6 +323,35 @@ describe('meeting notes', () => {
     expect(renameSpeaker(ready().id, 'p9', 'Awa', t.deps)).toBe(false);
   });
 
+  it('a rename never writes a forgotten part again', async () => {
+    const t = env();
+    const lines = Array.from({ length: 20 }, (_, i) => ({
+      speaker: 'p1' as const,
+      start: i,
+      end: i + 1,
+      text: `ligne ${i} ${'b'.repeat(1990)}`,
+    }));
+    await ingestMeeting(ready({ lines }), t.deps).done;
+    const parts = episodes(t.db);
+    expect(parts.length).toBeGreaterThan(2);
+    // The owner forgot the first part for good and the second is in its grace period.
+    t.db.raw.prepare('DELETE FROM episodes WHERE id = ?').run(parts[0]!.id);
+    t.db.raw.prepare('UPDATE episodes SET forget_at = ? WHERE id = ?').run(T0 + 7_200_000, parts[1]!.id);
+    expect(renameSpeaker(ready().id, 'p1', 'Paul', t.deps)).toBe(true);
+    const kept = parts.slice(2).map((e) => e.id);
+    expect(t.forgotten).toEqual([kept]);
+    const fresh = episodes(t.db).filter((e) => !kept.includes(e.id));
+    const text = fresh.map((e) => e.content).join('\n');
+    expect(text).toContain('Paul : ligne 19');
+    for (const gone of [parts[0]!, parts[1]!]) {
+      const first = /ligne \d+/.exec(gone.content)![0];
+      expect(text).not.toContain(`${first} `);
+    }
+    // The part in its grace period keeps its link: deleting the meeting still forgets it.
+    expect(deleteMeeting(ready().id, t.deps)).toBe(true);
+    expect(t.forgotten.at(-1)).toContain(parts[1]!.id);
+  });
+
   it('delete_forgets_everything', async () => {
     const t = env();
     await ingestMeeting(ready(), t.deps).done;
