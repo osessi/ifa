@@ -309,6 +309,8 @@ function notes(id: string, deps: MeetingDeps): Promise<void> {
 
 /** At brain start: the summaries a stopped brain left unfinished (the audio is gone, the transcript is not). */
 export async function resumeMeetingNotes(deps: MeetingDeps): Promise<void> {
+  // The brain stopped (or a test closed the database) before this background start ran.
+  if (!deps.db.raw.open) return;
   const pending = deps.db.raw.prepare("SELECT id FROM meetings WHERE notes_state = 'pending' ORDER BY started_at").all() as { id: string }[];
   // One at a time: a local model summarises one meeting at once.
   for (const { id } of pending) await notes(id, deps);

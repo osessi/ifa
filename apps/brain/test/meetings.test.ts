@@ -281,6 +281,13 @@ describe('meeting notes', () => {
     expect(second.online!.calls).toBe(1);
   });
 
+  it('resume_after_the_database_closed_returns_quietly', async () => {
+    const t = env();
+    t.db.close();
+    dbs.splice(dbs.indexOf(t.db), 1);
+    await expect(resumeMeetingNotes(t.deps)).resolves.toBeUndefined();
+  });
+
   it('a failure while storing the episodes stores nothing; the retry stores the note and its notes', async () => {
     const t = env();
     let fail = true;
