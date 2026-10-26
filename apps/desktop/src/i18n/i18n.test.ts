@@ -365,4 +365,12 @@ describe('i18n', () => {
     const tu = /(?<!\p{L})(tu|ta|ton|tes|toi)(?!\p{L})/iu;
     expect(ALL.filter(([, s]) => tu.test(s.replace(/d’un ton\b/g, ''))).map(([k, s]) => `${k}: ${s}`)).toEqual([]);
   });
+
+  it('no_participants_warning', () => {
+    // Owner decision: Ifa never asks the owner to warn or inform the other people in a meeting.
+    const meeting = ALL.filter(([k, s]) => /meeting/i.test(k) || /réunion/i.test(s));
+    expect(meeting.length).toBeGreaterThan(40);
+    const warn = /préven|avertiss|inform|consent|particip/i;
+    expect(meeting.filter(([, s]) => warn.test(s)).map(([k, s]) => `${k}: ${s}`)).toEqual([]);
+  });
 });
