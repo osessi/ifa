@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -177,5 +178,29 @@ describe('log guards', () => {
     expect(sensitiveLogCalls(clean)).toEqual([]);
     expect(derivedDebugOfSensitiveTypes('#[derive(Debug, Clone)]\n#[serde(default)]\npub struct TextRules {')).toEqual(['TextRules']);
     expect(derivedDebugOfSensitiveTypes('#[derive(Clone)]\npub struct Snippet {')).toEqual([]);
+  });
+});
+
+// Every file that names Coucou or Handy code (ported, adapted, "after", "follows") has a row in
+// docs/third-party-origins.md, and every row names files that exist.
+describe('third-party origins', () => {
+  // This guard, and spike notes that only name an upstream idea (the code they describe has its row).
+  const NOT_PORTED = new Set(['apps/desktop/src/guards.test.ts', 'spikes/s2-paste/src/bin/paste_into.rs', 'spikes/s2-paste/src/lib.rs', 'spikes/s3-stt/src/main.rs']);
+
+  it('origins_complete', () => {
+    const doc = readFileSync(join(REPO, 'docs/third-party-origins.md'), 'utf8');
+    const rows = new Set(
+      doc
+        .split('\n')
+        .filter((l) => l.startsWith('| `'))
+        .flatMap((l) => [...l.split('|')[1].matchAll(/`([\w.-]+(?:\/[\w.-]+)+)`/g)].map((m) => m[1])),
+    );
+    const tracked = execFileSync('git', ['ls-files'], { cwd: REPO, encoding: 'utf8' })
+      .split('\n')
+      .filter((f) => f && !/^(docs|\.superpowers)\//.test(f) && !f.endsWith('.md') && existsSync(join(REPO, f)));
+    const citing = tracked.filter((f) => /\b(Coucou|Handy)\b/.test(readFileSync(join(REPO, f), 'utf8')));
+    expect(citing.length).toBeGreaterThan(20);
+    expect(citing.filter((f) => !rows.has(f) && !NOT_PORTED.has(f))).toEqual([]);
+    expect([...rows].filter((f) => !existsSync(join(REPO, f)))).toEqual([]);
   });
 });
