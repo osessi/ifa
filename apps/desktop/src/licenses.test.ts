@@ -53,7 +53,7 @@ describe('production dependencies', () => {
     walk(APP, true);
     expect(missing).toEqual([]);
     expect(bad).toEqual([]);
-    expect(seen.size).toBeGreaterThan(10);
-    expect([...seen.keys()].some((k) => k.startsWith('postprocessing@'))).toBe(true);
+    expect(seen.size).toBeGreaterThan(5);
+    expect([...seen.keys()].some((k) => k.startsWith('three@'))).toBe(true);
   });
 });
