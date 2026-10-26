@@ -6,6 +6,7 @@ import { z } from 'zod';
 export const meetingIdSchema = z.string().regex(/^[0-9a-f-]{1,64}$/);
 /** « me » (the owner), « ifa », « p1 »… (the others, in order of appearance). */
 export const speakerIdSchema = z.string().regex(/^(me|ifa|p[0-9]{1,3})$/);
+/** Characters (code points, as the core's Rust `chars()` counts them) of one line at most. */
 export const MEETING_LINE_CHARS = 2000;
 export const MEETING_LINES_MAX = 5000;
 /** Most transcript characters stored per meeting (90 min of talk is far below). */
@@ -19,7 +20,11 @@ export const meetingLineSchema = z
     speaker: speakerIdSchema,
     start: seconds,
     end: seconds,
-    text: z.string().max(MEETING_LINE_CHARS),
+    // UTF-16 units first (at most two per code point), so a huge string is refused before it is walked.
+    text: z
+      .string()
+      .max(MEETING_LINE_CHARS * 2)
+      .refine((t) => Array.from(t).length <= MEETING_LINE_CHARS, { message: `at most ${MEETING_LINE_CHARS} characters` }),
   })
   .strict();
 export type MeetingLine = z.infer<typeof meetingLineSchema>;

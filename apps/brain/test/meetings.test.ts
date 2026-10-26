@@ -167,6 +167,11 @@ describe('meeting notes', () => {
         lines: [{ speaker: 'p1', start: 0, end: 1, text: huge }],
       }).success,
     ).toBe(false);
+    // Counted in characters as the core counts them: 2000 emoji (4000 UTF-16 units) pass, 2001 do not.
+    const line = (text: string) => meetingReadySchema.safeParse({ ...ready(), lines: [{ speaker: 'p1', start: 0, end: 1, text }] }).success;
+    expect(line('🙂'.repeat(2000))).toBe(true);
+    expect(line('🙂'.repeat(2001))).toBe(false);
+    expect(line('a'.repeat(2001))).toBe(false);
     const { done } = ingestMeeting(ready({ lines }), t.deps);
     await done;
     const note = getMeeting(t.db, '19a2b3c4d5e-0a1b2c3d')!;
