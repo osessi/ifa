@@ -55,7 +55,10 @@ fn main() {
     // OUT_DIR = <target>/<profile>/build/ifa-voice-<hash>/out
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let build_dir = out.ancestors().nth(2).unwrap_or(Path::new("."));
-    let target_dir = env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+    let target_dir = var("CARGO_TARGET_DIR");
+    if let Err(e) = sherpa_guard::target_dir_usable(target_dir.as_deref(), lib_dir.as_deref()) {
+        panic!("{e}");
+    }
     let caches = sherpa_guard::cache_roots(build_dir, target_dir.as_deref());
     let root = sherpa_guard::prebuilt_root(build_dir, target_dir.as_deref());
     if let Some(root) = &root {

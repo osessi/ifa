@@ -65,6 +65,19 @@ pub fn prebuilt_root(build_dir: &Path, target_dir: Option<&Path>) -> Option<Path
         .map(|t| t.join("sherpa-onnx-prebuilt"))
 }
 
+/// Each build script reads a relative `CARGO_TARGET_DIR` against its own folder (ours this crate,
+/// sherpa-onnx-sys its registry copy), so the cache checked would not be the one linked: refused,
+/// unless `SHERPA_ONNX_LIB_DIR` is set (sherpa-onnx-sys then never looks at a cache).
+pub fn target_dir_usable(target_dir: Option<&Path>, lib_dir: Option<&Path>) -> Result<(), String> {
+    match target_dir {
+        Some(t) if t.is_relative() && lib_dir.is_none() => Err(format!(
+            "CARGO_TARGET_DIR={} is relative: set it to an absolute path, or {HOW}",
+            t.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// The version of `name` in a `Cargo.lock`.
 pub fn locked_version(lock: &str, name: &str) -> Option<String> {
     let mut lines = lock.lines();

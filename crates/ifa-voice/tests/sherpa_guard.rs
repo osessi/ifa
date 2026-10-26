@@ -3,7 +3,8 @@
 mod sherpa_guard;
 
 use sherpa_guard::{
-    cache_roots, check, locked_version, pin_matches_version, prebuilt_root, sha256_hex, STAMP,
+    cache_roots, check, locked_version, pin_matches_version, prebuilt_root, sha256_hex,
+    target_dir_usable, STAMP,
 };
 use std::fs;
 
@@ -128,4 +129,18 @@ fn pin_must_name_the_locked_sherpa_version() {
     let pin = "sherpa-onnx-v2.0.0-osx-x64-static-lib.tar.bz2";
     assert!(pin_matches_version(pin, "2.0.1").is_err());
     assert_eq!(pin_matches_version(pin, "2.0.0"), Ok(()));
+}
+
+#[test]
+fn relative_target_dir_is_refused_without_a_lib_dir() {
+    use std::path::Path;
+    let err = target_dir_usable(Some(Path::new("build/out")), None).unwrap_err();
+    assert!(err.contains("absolute"), "{err}");
+    assert!(target_dir_usable(
+        Some(Path::new("build/out")),
+        Some(Path::new("/opt/sherpa/lib"))
+    )
+    .is_ok());
+    assert!(target_dir_usable(Some(Path::new("/abs/target")), None).is_ok());
+    assert!(target_dir_usable(None, None).is_ok());
 }
