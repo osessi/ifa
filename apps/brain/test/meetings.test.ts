@@ -466,4 +466,18 @@ describe('calendar meetings', () => {
       vi.useRealTimers();
     }
   });
+
+  it('calendar_with_a_closed_database_never_throws', async () => {
+    const server = { request: vi.fn(), notify: vi.fn() };
+    const settings = {
+      get: () => {
+        throw new TypeError('The database connection is not open');
+      },
+    };
+    const cal = new MeetingCalendar({ server: server as never, settings, now: Date.now });
+    await expect(cal.refresh()).resolves.toBeUndefined();
+    expect(() => cal.fire()).not.toThrow();
+    expect(server.request).not.toHaveBeenCalled();
+    cal.stop();
+  });
 });

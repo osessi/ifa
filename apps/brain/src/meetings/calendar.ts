@@ -34,11 +34,16 @@ export class MeetingCalendar {
 
   /** Allowed: the native calendar chosen, its policy not `refuse`, and the `meetings` source not refused. */
   private allowed(): boolean {
-    return (
-      calendarChoices(this.deps.settings).has('macos') &&
-      sourcePolicy(this.deps.settings, 'calendar') !== 'refuse' &&
-      sourcePolicy(this.deps.settings, 'meetings') !== 'refuse'
-    );
+    try {
+      return (
+        calendarChoices(this.deps.settings).has('macos') &&
+        sourcePolicy(this.deps.settings, 'calendar') !== 'refuse' &&
+        sourcePolicy(this.deps.settings, 'meetings') !== 'refuse'
+      );
+    } catch {
+      // The database closed under a timer (shutdown): nothing is proposed, nothing throws.
+      return false;
+    }
   }
 
   start(): void {
