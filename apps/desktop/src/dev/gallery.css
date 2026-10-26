@@ -30,6 +30,11 @@
 }
 
 /* A window: its configured size, resizable from the corner. */
+/* The graph fills its own window; here it fills its frame. */
+.gallery-frame .graph-view {
+  position: absolute;
+}
+
 .gallery-frame {
   position: relative;
   overflow: hidden;

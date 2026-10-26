@@ -14,6 +14,8 @@ vi.stubGlobal(
     disconnect() {}
   },
 );
+// No 2D canvas in jsdom (it would only log that): the graph and the zone sample draw nothing.
+HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
 HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
   this.open = true;
 };

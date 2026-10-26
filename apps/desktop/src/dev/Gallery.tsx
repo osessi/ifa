@@ -11,6 +11,7 @@ import { Alerts } from '../daily/Alerts';
 import { Panel } from '../daily/Panel';
 import { MeetingsView } from '../meetings/MeetingsView';
 import { MemoryView } from '../memory/MemoryView';
+import { GraphSample } from './GraphSample';
 import { DropLayer, type Gift } from '../orb/DropLayer';
 import type { DropPhase } from '../orb/dropLook';
 import { Orb, createOrbInput } from '../orb/Orb';
@@ -88,6 +89,12 @@ const PAGES: Record<string, Page> = {
   panel: { label: 'Panneau', size: [360, 560] },
   alerts: { label: 'Alertes', size: [320, 200] },
   memory: { label: fr.memory.window, size: [960, 640] },
+  // The memory graph's three views (C default, A « Aperçu des données », B a node's fan), young and full.
+  ...Object.fromEntries(
+    (['constellation', 'ring', 'fan'] as const).flatMap((v) =>
+      (['few', 'many'] as const).map((n): [string, Page] => [`graph:${v}:${n}`, { label: `Graphe · ${{ constellation: 'C constellation', ring: 'A anneau', fan: 'B faisceau' }[v]} · ${n === 'few' ? 'peu' : 'beaucoup'} de données`, size: [1280, 800] }]),
+    ),
+  ),
   meetings: { label: fr.meetings.window, size: [880, 640] },
   enroll: { label: fr.voice.windows.enroll, size: [560, 560] },
 };
@@ -177,6 +184,10 @@ function Window({ page }: { page: string }) {
     const pastVoice = SETUP_STEPS.indexOf(step) > SETUP_STEPS.indexOf('voice');
     answers.voice_pack_status = { files: [], missingBytes: pastVoice ? 0 : 1.1e9, freeBytes: 40e9, downloading: false };
     return <SetupView />;
+  }
+  if (page.startsWith('graph:')) {
+    const [, view, size] = page.split(':') as [string, 'constellation' | 'ring' | 'fan', 'few' | 'many'];
+    return <GraphSample view={view} size={size} />;
   }
   switch (page) {
     case 'settings':
