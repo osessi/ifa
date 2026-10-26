@@ -1815,7 +1815,8 @@
       "links": "liens",
       "last": "dernier",
       "recent": "Moments récents",
-      "open": "Voir ses liens"
+      "open": "Voir ses liens",
+      "forget": "Oublier…"
     },
     "fan": {
       "cards": "Ce qui y est lié",

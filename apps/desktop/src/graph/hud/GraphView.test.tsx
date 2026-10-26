@@ -349,6 +349,27 @@ describe('GraphView', () => {
       await waitFor(() => expect(scene().dataset.focus).toBe('entity:koffi'));
     });
 
+    it('ring_card_forgets_only_after_confirmation', async () => {
+      const forget = vi.fn(() => ({ ok: true }));
+      const core = linked({ memory_forget: forget });
+      render(<GraphView invoke={core.invoke} listen={core.listen} />);
+      await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
+      fireEvent.click(screen.getByRole('button', { name: 'Aperçu des données' }));
+      fireEvent.focus(screen.getByRole('button', { name: 'Awa, Personnes' }));
+      const card = screen.getByRole('complementary', { name: 'Élément survolé' });
+      fireEvent.click(within(card).getByRole('button', { name: 'Oublier…' }));
+      await screen.findByRole('alertdialog');
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Annuler' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Annuler' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(forget).not.toHaveBeenCalled();
+      fireEvent.click(within(card).getByRole('button', { name: 'Oublier…' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Supprimer définitivement' }));
+      await waitFor(() => expect(forget).toHaveBeenCalledTimes(1));
+      expect(forget).toHaveBeenCalledWith({ params: { targets: [{ kind: 'entity', id: 'awa' }] } });
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Awa, Personnes' })).toBeNull());
+    });
+
     it('category_chip_filters_the_hubs', async () => {
       const core = linked();
       render(<GraphView invoke={core.invoke} listen={core.listen} />);

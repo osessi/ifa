@@ -2,18 +2,17 @@ import { ENTITY_KINDS, type EntityKind, type EntityRecord, type EpisodeRecord, t
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import fr from '../../i18n/fr.json';
 import { fmt } from '../../i18n/format';
-import { dateInputValue, factPatch, forgetConfirmText, formatMinutes, parseDateInput } from '../../memory/memoryLogic';
+import { dateInputValue, factPatch, formatMinutes, parseDateInput } from '../../memory/memoryLogic';
 import { Button } from '../../ui/Button';
-import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import type { Focus, NavAction, NavContext, NavState } from '../nav';
 import type { GraphStore } from '../store';
 import { TEXT_MAX, displayText } from '../text';
+import { ForgetDialog } from './ForgetDialog';
 import {
   dayModel,
   editableFields,
   entityPatch,
   episodePatch,
-  forgetCounts,
   forgetTarget,
   nodeModel,
   periodModel,
@@ -565,23 +564,15 @@ export function Inspector(p: InspectorProps) {
         </div>
       </aside>
       {confirm && (
-        <ConfirmDialog
-          title={m.confirm.title}
-          body={forgetConfirmText(forgetCounts(confirm.target))}
-          confirmLabel={m.confirm.delete}
-          destructive
-          onCancel={() => setConfirm(null)}
-          onConfirm={async () => {
-            try {
-              await p.call('memory_forget', { targets: [confirm.target] });
-              setConfirm(null);
-              p.onDeleted(confirm.target, confirm.id);
-              refresh();
-            } catch (e) {
-              setConfirm(null);
-              p.onFail(e);
-            }
+        <ForgetDialog
+          confirm={confirm}
+          call={p.call}
+          onClose={() => setConfirm(null)}
+          onDeleted={(target, id) => {
+            p.onDeleted(target, id);
+            refresh();
           }}
+          onFail={p.onFail}
         />
       )}
     </>

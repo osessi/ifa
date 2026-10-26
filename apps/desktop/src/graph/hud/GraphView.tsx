@@ -19,6 +19,7 @@ import { Opon, type MonthFilter } from '../views/Opon';
 import { Breadcrumb, crumbLabel } from './Breadcrumb';
 import { EmptyState } from './EmptyState';
 import { layoutHud, place, type Rect } from './hudLayout';
+import { ForgetDialog } from './ForgetDialog';
 import { Inspector, type Call } from './Inspector';
 import { LockScreen } from './LockScreen';
 import { SearchField } from './SearchField';
@@ -82,6 +83,7 @@ export function GraphView({
   const [time, setTime] = useState<TimeFilter>(null);
   const [month, setMonth] = useState<MonthFilter>(null);
   const [inspectorTick, setInspectorTick] = useState(0);
+  const [forget, setForget] = useState<{ target: ForgetTarget; id: string } | null>(null);
 
   const source = useRef<GraphSource | null>(null);
   const ready = useRef<Promise<void>>(Promise.resolve());
@@ -370,7 +372,19 @@ export function GraphView({
             onFrame={bench && ((now) => bench.frame(now))}
           />
         )}
-        {!locked && mode === 'ring' && <Opon store={store} version={version} filter={filter} area={area} panel={panel} month={month} onMonth={setMonth} onPick={onPick} />}
+        {!locked && mode === 'ring' && (
+          <Opon
+            store={store}
+            version={version}
+            filter={filter}
+            area={area}
+            panel={panel}
+            month={month}
+            onMonth={setMonth}
+            onPick={onPick}
+            onForget={(target, id) => setForget({ target, id })}
+          />
+        )}
         {!locked && top.level !== 'overview' && (
           <Faisceau
             store={store}
@@ -424,6 +438,7 @@ export function GraphView({
               style={place(layout.inspector)}
             />
           )}
+          {forget && <ForgetDialog confirm={forget} call={call} onClose={() => setForget(null)} onDeleted={onDeleted} onFail={fail} />}
           {notice && (
             <p className="graph-notice" role="status" style={{ left: layout.timeline.x, top: layout.timeline.y - 40 }}>
               {notice}

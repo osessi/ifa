@@ -1092,6 +1092,11 @@
   margin-top: auto;
 }
 
+.go-forget {
+  display: flex;
+  justify-content: flex-end;
+}
+
 /* B · Faisceau, the fan of a focus */
 .gf-halo {
   fill: none;

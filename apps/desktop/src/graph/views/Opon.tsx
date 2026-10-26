@@ -1,13 +1,16 @@
 import { useMemo, useState, type CSSProperties } from 'react';
 import fr from '../../i18n/fr.json';
 import { fmt } from '../../i18n/format';
+import type { ForgetTarget } from '@ifa/protocol';
 import type { Area } from '../constellation';
 import { toDay } from '../filters';
 import { agoText } from '../hud/Timeline';
 import { labelText } from '../labels';
 import { layoutOpon, type Bead } from '../opon';
 import type { GraphStore } from '../store';
+import { Button } from '../../ui/Button';
 import { THEME } from '../theme';
+import { forgetTarget } from '../hud/inspectorLogic';
 
 const t = fr.graph;
 const DAY_MS = 86_400_000;
@@ -33,6 +36,8 @@ export interface OponProps {
   month: MonthFilter;
   onMonth: (m: MonthFilter) => void;
   onPick: (id: string) => void;
+  /** « Oublier… »: the window confirms, then forgets. */
+  onForget: (target: ForgetTarget, id: string) => void;
 }
 
 /** Local month `[from, to)` of `YYYY-MM`, in float days. */
@@ -93,6 +98,8 @@ export function Opon(p: OponProps) {
   const thisYear = new Date().getFullYear();
   const sel: Bead | undefined = ring.beads.find((b) => b.slot === hot) ?? ring.beads.reduce<Bead | undefined>((a, b) => (!a || b.importance > a.importance ? b : a), undefined);
   const facts = sel ? beadFacts(store, sel.slot) : null;
+  // Beads stand for entities and moments; a month cluster (synthesised) has nothing to forget.
+  const selTarget = sel ? forgetTarget({ kind: store.node(sel.slot).kind, id: store.node(sel.slot).id }) : null;
   const { cx, cy, r } = ring;
   // Sector chips inside the ring, largest sectors first; one that would cover another stays in the legend only.
   const chips: { s: (typeof ring.sectors)[number]; x: number; y: number }[] = [];
@@ -234,6 +241,13 @@ export function Opon(p: OponProps) {
           <button type="button" className="g-btn g-btn-primary go-open" onClick={() => p.onPick(store.node(sel.slot).id)}>
             {t.ring.open}
           </button>
+          {selTarget && (
+            <div className="go-forget">
+              <Button variant="destructive" onClick={() => p.onForget(selTarget, store.node(sel.slot).id)}>
+                {t.ring.forget}
+              </Button>
+            </div>
+          )}
         </aside>
       )}
     </div>
