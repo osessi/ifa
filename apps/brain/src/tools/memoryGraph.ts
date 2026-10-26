@@ -42,7 +42,7 @@ export function memoryGraphTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<In
   return {
     name: 'memory_open_graph',
     description:
-      'Ouvre la mémoire d’Ifa en 3D à l’écran, centrée sur une personne ou un sujet (about) ou sur une période (when). ' +
+      'Ouvre le graphe de la mémoire d’Ifa à l’écran, centrée sur une personne ou un sujet (about) ou sur une période (when). ' +
       'Ne rend jamais le contenu de la mémoire.',
     risk: 'read',
     sideEffects: false,

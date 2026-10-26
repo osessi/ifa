@@ -28,8 +28,8 @@
     },
     "menu": {
       "settings": "Réglages…",
-      "memory": "Ma mémoire…",
-      "graph": "Ma mémoire en 3D"
+      "memory": "Liste des souvenirs…",
+      "graph": "Ma mémoire"
     },
     "memoryRefused": "Mémoire non déverrouillée",
     "vitals": {
@@ -46,7 +46,7 @@
   "tray": {
     "talk": "Parler à Ifa",
     "today": "Aujourd’hui",
-    "graph": "Ma mémoire en 3D",
+    "graph": "Ma mémoire",
     "hideOrb": "Cacher l’orbe",
     "showOrb": "Afficher l’orbe",
     "settings": "Réglages…",
@@ -145,7 +145,7 @@
         "light": "Clair",
         "dark": "Sombre"
       },
-      "themeHint": "« Système » suit macOS. La mémoire en 3D reste sombre.",
+      "themeHint": "« Système » suit macOS. Le graphe de la mémoire reste sombre.",
       "accent": "Couleur d’accentuation",
       "accents": {
         "indigo": "Indigo",
@@ -1154,7 +1154,7 @@
     "exportActivity": "Inclure l’activité",
     "exported": "Mémoire exportée : {episodes} souvenirs, {facts} faits, {entities} personnes et sujets, {summaries} résumés, {activity} sessions d’activité.",
     "exportFailed": "L’export n’a pas abouti.",
-    "graph": "Voir en 3D",
+    "graph": "Voir le graphe",
     "localOnly": "reste sur cet ordinateur",
     "pinned": "épinglé",
     "pin": "Épingler",
@@ -1752,7 +1752,7 @@
   },
   "graph": {
     "weekOf": "semaine du {day}",
-    "window": "Ma mémoire en 3D",
+    "window": "Ma mémoire",
     "root": "Ma mémoire",
     "back": "Revenir en arrière",
     "path": "Où vous êtes",
@@ -2357,7 +2357,7 @@
         "found": "Dans Téléchargements/Contrats : contrat-koffi.docx."
       },
       "memory": {
-        "title": "Votre mémoire, en 3D",
+        "title": "Votre mémoire, reliée",
         "say": "Les personnes, les lieux et les moments que vous avez confiés à Ifa, reliés entre eux. Elle reste chiffrée, sur votre ordinateur."
       },
       "legba": {

@@ -377,7 +377,7 @@ export function App() {
     [openGraph, recording],
   );
 
-  // Right click: native menu « panneau du quotidien » / « Réglages… » / « Ma mémoire… » / « Ma mémoire en 3D » (built once).
+  // Right click: native menu « panneau du quotidien » / « Réglages… » / « Liste des souvenirs… » / « Ma mémoire » (built once).
   const menu = useRef<Promise<Menu> | null>(null);
   const onOpenMenu = useCallback(() => {
     menu.current ??= Menu.new({

@@ -252,7 +252,7 @@ impl MemoryUi for AppMemoryUi {
 
 // --- Tauri commands ----------------------------------------------------------------------
 
-/// « Ma mémoire en 3D » (orb menu), « Voir en 3D » (memory window) and « Déverrouiller » (the graph's own
+/// « Ma mémoire » (orb menu), « Voir le graphe » (memory window) and « Déverrouiller » (the graph's own
 /// lock screen).
 #[tauri::command]
 pub async fn graph_open(

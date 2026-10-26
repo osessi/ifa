@@ -222,7 +222,7 @@
       },
       {
         "label": "graph",
-        "title": "Ma mémoire en 3D",
+        "title": "Ma mémoire",
         "url": "index.html?view=graph",
         "create": false,
         "width": 1280,
