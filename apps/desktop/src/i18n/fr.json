@@ -1978,7 +1978,8 @@
       "meetingReady": "Les notes de la réunion sont prêtes",
       "meetingFailed": "Les notes de la réunion n’ont pas pu être préparées",
       "voicesCorrupt": "Modèle des voix abîmé : les intervenants ne sont pas séparés",
-      "meetingWaiting": "Une réunion a été interrompue : gardez-la ou supprimez-la dans « Mes réunions »"
+      "meetingWaiting": "Une réunion a été interrompue : gardez-la ou supprimez-la dans « Mes réunions »",
+      "meetingEmpty": "Aucun son n’a été enregistré pour cette réunion : il n’y a rien à garder"
     }
   },
   "whatsNew": {

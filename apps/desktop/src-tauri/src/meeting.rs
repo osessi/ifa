@@ -222,6 +222,15 @@ pub fn recording_of(root: &Path, p: &Pending) -> Option<Recording> {
     })
 }
 
+/// What the files of a meeting with no `stopped` yet tell; `None` without a microphone file.
+fn stopped_from_files(root: &Path, p: &Pending) -> Option<Stopped> {
+    recording_of(root, p).map(|r| Stopped {
+        seconds: r.seconds,
+        system_state: state_name(r.system_state).into(),
+        ifa_spans: Vec::new(),
+    })
+}
+
 /// Waits for the owner instead of being processed: cut short by a crash (never stopped), or
 /// failed [`MAX_ATTEMPTS`] times.
 fn waits(p: &Pending) -> bool {
@@ -579,8 +588,19 @@ impl Session {
                     log::warn!("meeting end not noted: {}", e.kind());
                 }
             }
-            // The files read back up to where they were written (as after a crash).
-            Err(e) => log::warn!("meeting stopped with an error: {}", error_kind(&e)),
+            // The files read back up to where they were written, but stopped all the same: never
+            // offered as interrupted by a crash if processing fails later.
+            Err(e) => {
+                log::warn!("meeting stopped with an error: {}", error_kind(&e));
+                let root = self.root.clone();
+                if let Err(e) = edit_pending(&self.root, |l| {
+                    if let Some(p) = l.iter_mut().find(|p| p.id == id) {
+                        p.stopped = stopped_from_files(&root, p);
+                    }
+                }) {
+                    log::warn!("meeting end not noted: {}", e.kind());
+                }
+            }
         }
         self.deps.band(notice("meetingProcessing"));
         let _ = self.queue.send(id);
@@ -740,12 +760,8 @@ impl Session {
                 .iter_mut()
                 .find(|p| p.id == id && waits(p) && Some(&p.id) != live.as_ref())?;
             if p.stopped.is_none() {
-                // Without audio it stays unstopped: `process` then drops it.
-                p.stopped = recording_of(&root, p).map(|r| Stopped {
-                    seconds: r.seconds,
-                    system_state: state_name(r.system_state).into(),
-                    ifa_spans: Vec::new(),
-                });
+                // Without audio it stays unstopped: `process` then drops it and tells the owner.
+                p.stopped = stopped_from_files(&root, p);
             }
             p.attempts = 0;
             Some(p.id.clone())
@@ -813,7 +829,7 @@ pub fn ready_params(p: &Pending, rec: &Recording, t: &Transcript, voices: Voices
 
 /// Processes one pending meeting: transcript, stored by the brain, then the audio deleted and the
 /// id dropped from the list. A failure keeps everything for the next try (at most
-/// [`MAX_ATTEMPTS`]); a pending meeting without audio is dropped.
+/// [`MAX_ATTEMPTS`]); a pending meeting without audio is dropped, and the owner told.
 pub fn process(deps: &dyn Deps, root: &Path, id: &str) {
     let found = edit_pending(root, |l| {
         let p = l.iter_mut().find(|p| p.id == id)?;
@@ -836,6 +852,7 @@ pub fn process(deps: &dyn Deps, root: &Path, id: &str) {
         log::info!("pending meeting without audio dropped");
         let _ = edit_pending(root, |l| l.retain(|q| q.id != id));
         let _ = std::fs::remove_dir_all(root.join(id));
+        deps.band(notice("meetingEmpty"));
         return;
     };
     let started = Instant::now();

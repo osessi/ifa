@@ -14,6 +14,7 @@ struct FakeRec {
     dir: PathBuf,
     state: SystemAudio,
     levels: (f32, f32),
+    fails: bool,
 }
 
 impl LiveRecording for FakeRec {
@@ -25,6 +26,9 @@ impl LiveRecording for FakeRec {
     }
     fn ifa_speaking(&self, _: bool) {}
     fn stop(self: Box<Self>) -> Result<Recording, MeetingError> {
+        if self.fails {
+            return Err(MeetingError::Io(std::io::Error::other("closing failed")));
+        }
         Ok(Recording {
             mic: self.dir.join("mic.wav"),
             system: None,
@@ -45,6 +49,7 @@ struct Fake {
     store_ok: Mutex<bool>,
     /// Ifa's own synthetic input is running.
     synthetic: Mutex<bool>,
+    stop_fails: bool,
 }
 
 impl Default for Fake {
@@ -57,6 +62,7 @@ impl Default for Fake {
             state: SystemAudio::Capturing,
             store_ok: Mutex::new(true),
             synthetic: Mutex::new(false),
+            stop_fails: false,
         }
     }
 }
@@ -98,6 +104,7 @@ impl Deps for Fake {
             dir: dir.to_path_buf(),
             state: self.state,
             levels: (0.2, 0.6),
+            fails: self.stop_fails,
         }))
     }
     fn front_app(&self) -> Option<FrontApp> {
@@ -532,4 +539,47 @@ fn record_click_needs_a_shown_card_a_delay_and_quiet_input() {
         t0 + crate::protected::MIN_APPROVE_DELAY,
     );
     assert_eq!(fake.calls().recorded, 1);
+}
+
+#[test]
+fn kept_meeting_without_audio_tells_the_owner() {
+    let fake = Arc::new(Fake::default());
+    let (mut s, rx, dir) = session(&fake);
+    let crashed = Pending {
+        id: "d4".into(),
+        started_at: 1,
+        title: None,
+        app: None,
+        stopped: None,
+        attempts: 0,
+    };
+    save_pending(dir.path(), &[crashed]).unwrap();
+    s.keep("d4");
+    let id = rx.try_recv().unwrap();
+    process(fake.as_ref(), dir.path(), &id);
+    assert!(load_pending(dir.path()).unwrap().is_empty());
+    assert_eq!(fake.calls().transcribed, 0);
+    assert!(fake
+        .kinds()
+        .contains(&"start notice meetingEmpty".to_string()));
+}
+
+#[test]
+fn failed_stop_then_failed_processing_is_not_interrupted() {
+    let fake = Arc::new(Fake {
+        stop_fails: true,
+        ..Fake::default()
+    });
+    let (mut s, rx, dir) = session(&fake);
+    s.start(Via::Click, None);
+    s.stop();
+    let id = rx.try_recv().unwrap();
+    *fake.store_ok.lock().unwrap() = false;
+    process(fake.as_ref(), dir.path(), &id);
+    // Stopped from its files: queued again at the next launch, never « interrompue ».
+    let p = &load_pending(dir.path()).unwrap()[0];
+    assert!((p.stopped.as_ref().unwrap().seconds - 1.0).abs() < 0.01);
+    assert!(waiting(dir.path(), None).unwrap().is_empty());
+    s.resume(true);
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![id]);
 }
