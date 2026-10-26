@@ -446,6 +446,7 @@ mod tests {
                     "allow-automation-act",
                     "allow-dnd-set",
                     "allow-settings-open",
+                    "allow-meetings-open",
                 ],
             ),
             (

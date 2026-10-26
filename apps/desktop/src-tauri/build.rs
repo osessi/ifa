@@ -153,6 +153,18 @@ const COMMANDS: &[&str] = &[
     "updates_status",
     "updates_check",
     "updates_install",
+    "meeting_start",
+    "meeting_stop",
+    "meeting_status",
+    "meetings_open",
+    "meetings_list",
+    "meetings_get",
+    "meetings_rename_speaker",
+    "meetings_delete",
+    "meetings_markdown",
+    "meetings_add_tasks",
+    "meetings_waiting",
+    "meeting_waiting_act",
 ];
 
 fn main() {

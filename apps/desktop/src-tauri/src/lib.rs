@@ -1592,7 +1592,19 @@ pub fn run() {
             graph_cmd::memory_keepalive,
             updates::updates_status,
             updates::updates_check,
-            updates::updates_install
+            updates::updates_install,
+            meeting::meeting_start,
+            meeting::meeting_stop,
+            meeting::meeting_status,
+            meeting::meetings_open,
+            meeting::meetings_list,
+            meeting::meetings_get,
+            meeting::meetings_rename_speaker,
+            meeting::meetings_delete,
+            meeting::meetings_markdown,
+            meeting::meetings_add_tasks,
+            meeting::meetings_waiting,
+            meeting::meeting_waiting_act,
         ])
         // Fermer la fenêtre d'enrôlement (ou l'assistant) l'annule (la voix repart avec
         // l'ancienne empreinte).
@@ -1601,7 +1613,7 @@ pub fn run() {
             if let WindowEvent::DragDrop(drag) = event {
                 drops::on_drag_drop(window, drag);
             }
-            // Closing the last memory window (list or graph) relocks the memory.
+            // Closing the last window behind the memory's lock (list, graph, meeting notes) relocks it.
             if matches!(event, WindowEvent::Destroyed) {
                 let app = window.app_handle();
                 if let Some(lock) = app.try_state::<Arc<memory_cmd::MemoryLock>>() {
@@ -1986,6 +1998,9 @@ mod tests {
                         "orb_hit",
                         "orb_listen",
                         "orb_state_report",
+                        "meeting_start",
+                        "meeting_stop",
+                        "meeting_status",
                     ],
                 ),
             ),
@@ -2009,6 +2024,25 @@ mod tests {
                         "automations_list",
                         "automation_act",
                         "dnd_set",
+                        "settings_open",
+                        "meetings_open",
+                    ],
+                ),
+            ),
+            (
+                crate::meeting::MEETINGS_LABEL,
+                with(
+                    &listen,
+                    &[
+                        "meetings_open",
+                        "meetings_list",
+                        "meetings_get",
+                        "meetings_rename_speaker",
+                        "meetings_delete",
+                        "meetings_markdown",
+                        "meetings_add_tasks",
+                        "meetings_waiting",
+                        "meeting_waiting_act",
                         "settings_open",
                     ],
                 ),

@@ -222,6 +222,37 @@ pub fn recording_of(root: &Path, p: &Pending) -> Option<Recording> {
     })
 }
 
+/// Waits for the owner instead of being processed: cut short by a crash (never stopped), or
+/// failed [`MAX_ATTEMPTS`] times.
+fn waits(p: &Pending) -> bool {
+    p.stopped.is_none() || p.attempts >= MAX_ATTEMPTS
+}
+
+/// A meeting the owner may keep (processed again) or discard, for the meetings window.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Waiting {
+    pub id: String,
+    pub started_at: u64,
+    pub seconds: f64,
+    /// Failed too often (else: interrupted by a crash).
+    pub failed: bool,
+}
+
+/// The meetings waiting for the owner, but the one being recorded (`live`).
+pub fn waiting(root: &Path, live: Option<&str>) -> io::Result<Vec<Waiting>> {
+    Ok(load_pending(root)?
+        .into_iter()
+        .filter(|p| waits(p) && Some(p.id.as_str()) != live)
+        .map(|p| Waiting {
+            seconds: recording_of(root, &p).map_or(0.0, |r| r.seconds),
+            failed: p.attempts >= MAX_ATTEMPTS,
+            id: p.id,
+            started_at: p.started_at,
+        })
+        .collect())
+}
+
 /// A new meeting id: time and randomness, `[0-9a-f-]` only.
 pub fn new_id(now_ms: u64) -> String {
     format!("{now_ms:x}-{:08x}", rand::random::<u32>())
@@ -657,8 +688,9 @@ impl Session {
         }
     }
 
-    /// Pending meetings to process (the brain is ready): all but the live one. At launch, the
-    /// folders of no pending meeting are swept first (audio left by a crash after its store).
+    /// Pending meetings to process (the brain is ready): all but the live one and those waiting
+    /// for the owner ([`waits`]), who is told at launch. At launch, the folders of no pending
+    /// meeting are swept first (audio left by a crash after its store).
     pub fn resume(&mut self, sweep: bool) {
         let _one = PENDING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let list = match load_pending(&self.root) {
@@ -683,10 +715,68 @@ impl Session {
                 Err(e) => log::warn!("meeting folders not swept: {}", e.kind()),
             }
         }
+        let mut waiting = 0;
         for p in list {
-            if Some(&p.id) != live.as_ref() && p.attempts < MAX_ATTEMPTS {
+            if Some(&p.id) == live.as_ref() {
+                continue;
+            }
+            if waits(&p) {
+                waiting += 1;
+            } else {
                 let _ = self.queue.send(p.id);
             }
+        }
+        if sweep && waiting > 0 {
+            self.deps.band(notice("meetingWaiting"));
+        }
+    }
+
+    /// The owner keeps a waiting meeting: processed again, from its files as they are.
+    pub fn keep(&mut self, id: &str) {
+        let live = self.live.as_ref().map(|l| l.id.clone());
+        let root = self.root.clone();
+        let kept = edit_pending(&self.root, |l| {
+            let p = l
+                .iter_mut()
+                .find(|p| p.id == id && waits(p) && Some(&p.id) != live.as_ref())?;
+            if p.stopped.is_none() {
+                // Without audio it stays unstopped: `process` then drops it.
+                p.stopped = recording_of(&root, p).map(|r| Stopped {
+                    seconds: r.seconds,
+                    system_state: state_name(r.system_state).into(),
+                    ifa_spans: Vec::new(),
+                });
+            }
+            p.attempts = 0;
+            Some(p.id.clone())
+        });
+        match kept {
+            Ok(Some(id)) => {
+                self.deps.band(notice("meetingProcessing"));
+                let _ = self.queue.send(id);
+            }
+            Ok(None) => {}
+            Err(e) => log::warn!("waiting meeting not kept: {}", e.kind()),
+        }
+    }
+
+    /// The owner discards a waiting meeting: its audio and its entry go.
+    pub fn discard(&mut self, id: &str) {
+        let live = self.live.as_ref().map(|l| l.id.clone());
+        let gone = edit_pending(&self.root, |l| {
+            let at = l
+                .iter()
+                .position(|p| p.id == id && waits(p) && Some(&p.id) != live.as_ref())?;
+            Some(l.remove(at).id)
+        });
+        match gone {
+            Ok(Some(id)) => {
+                if let Err(e) = std::fs::remove_dir_all(self.root.join(id)) {
+                    log::warn!("discarded meeting audio not removed: {}", e.kind());
+                }
+            }
+            Ok(None) => {}
+            Err(e) => log::warn!("waiting meeting not discarded: {}", e.kind()),
         }
     }
 
@@ -907,11 +997,14 @@ enum Msg {
     IfaSpeaking(bool),
     Resume(bool),
     Propose,
+    Keep(String),
+    Discard(String),
 }
 
 /// Managed state: messages to the service thread.
 pub struct MeetingService {
     tx: Sender<Msg>,
+    root: PathBuf,
     status: Arc<Mutex<Status>>,
     resumed: std::sync::atomic::AtomicBool,
 }
@@ -935,13 +1028,14 @@ impl MeetingService {
                 .spawn(move || run_worker(deps, root, jobs_rx))
                 .expect("meeting processing thread");
         }
-        let session = Session::new(deps, root, jobs_tx, status.clone());
+        let session = Session::new(deps, root.clone(), jobs_tx, status.clone());
         std::thread::Builder::new()
             .name("ifa-meeting".into())
             .spawn(move || run(session, rx))
             .expect("meeting thread");
         Self {
             tx,
+            root,
             status,
             resumed: std::sync::atomic::AtomicBool::new(false),
         }
@@ -982,6 +1076,15 @@ impl MeetingService {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+    pub fn waiting(&self) -> io::Result<Vec<Waiting>> {
+        waiting(&self.root, self.status().id.as_deref())
+    }
+    pub fn keep(&self, id: &str) {
+        let _ = self.tx.send(Msg::Keep(id.into()));
+    }
+    pub fn discard(&self, id: &str) {
+        let _ = self.tx.send(Msg::Discard(id.into()));
+    }
 }
 
 fn run(mut session: Session, msgs: Receiver<Msg>) {
@@ -998,6 +1101,8 @@ fn run(mut session: Session, msgs: Receiver<Msg>) {
                 Ok(Msg::IfaSpeaking(on)) => session.ifa_speaking(on),
                 Ok(Msg::Resume(sweep)) => session.resume(sweep),
                 Ok(Msg::Propose) => session.propose_calendar(Instant::now()),
+                Ok(Msg::Keep(id)) => session.keep(&id),
+                Ok(Msg::Discard(id)) => session.discard(&id),
                 Err(_) => return,
             },
             recv(wait) -> _ => {
@@ -1022,8 +1127,8 @@ pub fn route_utterance(app: &tauri::AppHandle, text: &str) -> bool {
     true
 }
 
-// shortcut: no `meeting_*` commands while no window shows a record button; B5's meetings window
-// adds them with a window check.
+mod commands;
+pub use commands::*;
 
 mod app_deps {
     use super::*;

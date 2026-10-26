@@ -531,10 +531,11 @@ pub(crate) fn open_configured_at(
 }
 
 /// Windows with a link into the settings. `panel` is step 6's daily panel.
-const SETTINGS_OPENERS: [&str; 5] = [
+const SETTINGS_OPENERS: [&str; 6] = [
     ORB_LABEL,
     "panel",
     crate::memory_cmd::MEMORY_LABEL,
+    crate::meeting::MEETINGS_LABEL,
     SETUP_LABEL,
     BUBBLE_LABEL,
 ];
@@ -762,7 +763,7 @@ mod tests {
             .anchor
             .is_some());
         assert_eq!(SETTINGS_SECTIONS.len(), 13);
-        for label in ["orb", "panel", "memory", "setup", "bubble"] {
+        for label in ["orb", "panel", "memory", "meetings", "setup", "bubble"] {
             assert!(check_window(label, &SETTINGS_OPENERS).is_ok(), "{label}");
         }
         for label in ["settings", "ask", "enroll", "alerts", ""] {

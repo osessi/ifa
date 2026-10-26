@@ -1,0 +1,23 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "meetings",
+  "description": "Meeting notes window: reads, renames, deletes and copies the notes and adds their action items on the owner's click, behind the memory's unlock; keeps or discards a meeting left by a crash.",
+  "windows": [
+    "meetings"
+  ],
+  "permissions": [
+    "allow-a11y-prefs",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-meetings-open",
+    "allow-meetings-list",
+    "allow-meetings-get",
+    "allow-meetings-rename-speaker",
+    "allow-meetings-delete",
+    "allow-meetings-markdown",
+    "allow-meetings-add-tasks",
+    "allow-meetings-waiting",
+    "allow-meeting-waiting-act",
+    "allow-settings-open"
+  ]
+}

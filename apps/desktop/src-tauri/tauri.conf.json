@@ -209,6 +209,18 @@
         "visible": false
       },
       {
+        "label": "meetings",
+        "title": "Mes réunions",
+        "url": "index.html?view=meetings",
+        "create": false,
+        "width": 880,
+        "height": 640,
+        "minWidth": 640,
+        "minHeight": 460,
+        "center": true,
+        "visible": false
+      },
+      {
         "label": "graph",
         "title": "Ma mémoire en 3D",
         "url": "index.html?view=graph",

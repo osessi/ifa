@@ -20,6 +20,8 @@ use crate::window::ORB_LABEL;
 pub const MEMORY_LABEL: &str = "memory";
 /// Windows that show the memory: they share the lock and its events.
 pub const MEMORY_WINDOWS: [&str; 2] = [MEMORY_LABEL, GRAPH_LABEL];
+/// Windows behind the memory's lock: the memory windows and the meeting notes.
+pub const LOCKED_WINDOWS: [&str; 3] = [MEMORY_LABEL, GRAPH_LABEL, crate::meeting::MEETINGS_LABEL];
 /// Idle time after which the memory relocks; each memory command extends it.
 pub const UNLOCK_WINDOW: Duration = Duration::from_secs(5 * 60);
 /// Written only by `memory_lock_set` (turning it off asks the owner first).
@@ -213,10 +215,10 @@ pub fn keepalive(lock: &MemoryLock) -> Result<(), String> {
     lock.touch()
 }
 
-/// A window closed: the memory relocks once no memory window is left (`still_open` by label).
+/// A window closed: the memory relocks once no window behind its lock is left (`still_open` by label).
 pub fn window_closed(lock: &MemoryLock, closed: &str, still_open: impl Fn(&str) -> bool) {
-    if MEMORY_WINDOWS.contains(&closed)
-        && !MEMORY_WINDOWS.iter().any(|w| *w != closed && still_open(w))
+    if LOCKED_WINDOWS.contains(&closed)
+        && !LOCKED_WINDOWS.iter().any(|w| *w != closed && still_open(w))
     {
         lock.clear();
     }
@@ -322,7 +324,7 @@ fn check_screen_time_window(label: &str) -> Result<(), String> {
 
 /// Tells the open memory windows the core relocked, so they drop what they show (no payload).
 pub fn notify_locked(app: &AppHandle) {
-    for w in MEMORY_WINDOWS {
+    for w in LOCKED_WINDOWS {
         let _ = app.emit_to(w, "memory-locked", ());
     }
 }
@@ -824,6 +826,11 @@ mod tests {
         lock.open(&brain).await.unwrap();
         window_closed(&lock, "settings", |_| false);
         assert!(lock.touch().is_ok());
+        // The meeting notes share the lock: open, they keep it; their closing relocks.
+        window_closed(&lock, MEMORY_LABEL, |l| l == crate::meeting::MEETINGS_LABEL);
+        assert!(lock.touch().is_ok());
+        window_closed(&lock, crate::meeting::MEETINGS_LABEL, |_| false);
+        assert_eq!(lock.touch(), Err("locked".into()));
     }
 
     #[tokio::test]

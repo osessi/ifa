@@ -322,6 +322,22 @@ fn resume_pending_on_launch() {
     }
     s.resume(true);
     assert!(!dir.path().join("orphan").exists());
+    // Both wait for the owner, who is told once.
+    assert!(rx.try_recv().is_err());
+    assert!(fake
+        .kinds()
+        .contains(&"start notice meetingWaiting".to_string()));
+    let waiting = waiting(dir.path(), None).unwrap();
+    assert_eq!(
+        waiting
+            .iter()
+            .map(|w| (w.id.as_str(), w.failed))
+            .collect::<Vec<_>>(),
+        [("a1", false), ("b2", true)]
+    );
+    assert!((waiting[0].seconds - 2.0).abs() < 0.01);
+    // « Garder »: processed from its files as they are.
+    s.keep("a1");
     assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec!["a1".to_string()]);
     process(fake.as_ref(), dir.path(), "a1");
     let stored = fake.calls().stored[0].clone();
@@ -330,10 +346,46 @@ fn resume_pending_on_launch() {
     let left = load_pending(dir.path()).unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].id, "b2");
-    // A given-up meeting is not processed again (B5 lets the owner delete it).
+    // A given-up meeting is not processed again until the owner keeps it.
     process(fake.as_ref(), dir.path(), "b2");
     assert_eq!(fake.calls().transcribed, 1);
     assert!(dir.path().join("b2").join("mic.wav").is_file());
+    // « Supprimer »: its audio and entry go.
+    s.discard("b2");
+    assert!(load_pending(dir.path()).unwrap().is_empty());
+    assert!(!dir.path().join("b2").exists());
+}
+
+#[test]
+fn only_waiting_meetings_are_kept_or_discarded() {
+    let fake = Arc::new(Fake::default());
+    let (mut s, rx, dir) = session(&fake);
+    s.start(Via::Click, None);
+    let live = s.live.as_ref().unwrap().id.clone();
+    // A stopped meeting queued for processing: not the owner's to discard here.
+    let queued = Pending {
+        id: "c3".into(),
+        started_at: 1,
+        title: None,
+        app: None,
+        stopped: Some(Stopped {
+            seconds: 1.0,
+            system_state: "capturing".into(),
+            ifa_spans: vec![],
+        }),
+        attempts: 1,
+    };
+    edit_pending(dir.path(), |l| l.push(queued)).unwrap();
+    std::fs::create_dir_all(dir.path().join("c3")).unwrap();
+    for id in [live.as_str(), "c3", "../x", "nope"] {
+        s.discard(id);
+        s.keep(id);
+    }
+    assert!(rx.try_recv().is_err());
+    assert_eq!(load_pending(dir.path()).unwrap().len(), 2);
+    assert!(dir.path().join(&live).is_dir() && dir.path().join("c3").is_dir());
+    // The live one is never listed.
+    assert!(waiting(dir.path(), Some(&live)).unwrap().is_empty());
 }
 
 #[test]
