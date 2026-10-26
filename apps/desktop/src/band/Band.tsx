@@ -299,14 +299,16 @@ export function Band() {
   const notch = layoutNotch(fit);
   // A dictation with something to say is laid out as a notice.
   const { width, height } = bandSize(state === 'dictation' && dictationSays(model.items.dictation) ? 'notice' : state, notch);
+  // A call card names its call: the core counts it as shown only once it is placed on screen.
+  const callId = state === 'call' ? model.items.call?.data.callId : undefined;
   useEffect(() => {
     const mine = ++seq.current;
-    void invoke<BandFit>('band_fit', { width, height })
+    void invoke<BandFit>('band_fit', { width, height, callId })
       .then((f) => {
         if (mine === seq.current && f) setFit(f);
       })
       .catch(() => undefined);
-  }, [width, height]);
+  }, [width, height, callId]);
 
   const placed = notch && fit.notchLeft !== null ? { ...notch, left: fit.notchLeft } : null;
   return <BandView state={state} model={model} now={now} notch={placed} hover={hover && state === 'drop'} />;

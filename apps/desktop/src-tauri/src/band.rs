@@ -197,9 +197,15 @@ fn fit_answer(screen: &ScreenGeom, placed: Option<(Area, bool)>) -> BandFit {
 }
 
 /// The page asks for its size for the state it shows (0 × 0: nothing, the band hides). The core
-/// places it at the top centre, shows it without focus, and says where the notch is.
+/// places it at the top centre, shows it without focus, and says where the notch is. A call card
+/// names its call (`call_id`): only then is it shown, for the call desk's click and voice gates.
 #[tauri::command]
-pub fn band_fit(window: WebviewWindow, width: f64, height: f64) -> Result<BandFit, String> {
+pub fn band_fit(
+    window: WebviewWindow,
+    width: f64,
+    height: f64,
+    call_id: Option<u64>,
+) -> Result<BandFit, String> {
     if window.label() != BAND_LABEL {
         return Err("fenêtre non autorisée".into());
     }
@@ -225,6 +231,14 @@ pub fn band_fit(window: WebviewWindow, width: f64, height: f64) -> Result<BandFi
     if !window.is_visible().unwrap_or(false) {
         // Not focusable (its window config): shown without taking the focus from the owner's app.
         window.show().map_err(|e| e.to_string())?;
+    }
+    if let Some(id) = call_id {
+        if let Some(desk) = window
+            .app_handle()
+            .try_state::<std::sync::Arc<crate::calls::CallDesk>>()
+        {
+            desk.shown(id, std::time::Instant::now());
+        }
     }
     Ok(fit_answer(&screen, placed))
 }

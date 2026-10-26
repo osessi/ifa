@@ -424,7 +424,7 @@ async fn announce(app: AppHandle, desk: Arc<CallDesk>, ring: Ring) {
             "data": { "caller": ring.caller, "app": ring.app, "appId": ring.bundle,
                 "callId": ring.id } }),
     );
-    desk.shown(ring.id, Instant::now());
+    // Shown once the band places the card (`band_fit`), not here: it may find no room.
     let Some(text) = text else {
         return;
     };

@@ -56,6 +56,15 @@ describe('band window', () => {
     expect(fits().at(-1)).toEqual({ width: 0, height: 0 });
   });
 
+  it('a call card names its call to the core when it asks for room', async () => {
+    fit = { shown: true, notch: null, notchLeft: null };
+    render(<Band />);
+    await act(async () => deliver({ type: 'start', kind: 'call', data: { caller: 'Awa', app: 'FaceTime', callId: 7 } }));
+    expect(fits().at(-1)).toMatchObject({ callId: 7 });
+    await act(async () => deliver({ type: 'end', kind: 'call' }));
+    expect((fits().at(-1) as { callId?: number }).callId).toBeUndefined();
+  });
+
   it('lays itself out around the notch the core reports', async () => {
     fit = { shown: false, notch: { width: 190, height: 32 }, notchLeft: null };
     render(<Band />);
