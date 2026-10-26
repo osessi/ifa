@@ -708,7 +708,36 @@ fn now_local() -> Option<(i32, u32, u32, u32, u32, u32)> {
             ))
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            _day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            _milliseconds: u16,
+        }
+        extern "system" {
+            fn GetLocalTime(time: *mut SystemTime);
+        }
+        let mut t = SystemTime::default();
+        // SAFETY: `GetLocalTime` fills the `SYSTEMTIME` we own; it cannot fail.
+        unsafe { GetLocalTime(&mut t) };
+        Some((
+            i32::from(t.year),
+            u32::from(t.month),
+            u32::from(t.day),
+            u32::from(t.hour),
+            u32::from(t.minute),
+            u32::from(t.second),
+        ))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         None
     }
@@ -1224,6 +1253,9 @@ mod tests {
             "Capture 2026-10-24 à 14.05.09.png"
         );
         assert_eq!(file_name(None), "Capture.png");
+        // macOS and Windows both know the local time: the name carries it.
+        let (y, mo, d, ..) = now_local().expect("local time");
+        assert!(y >= 2026 && (1..=12).contains(&mo) && (1..=31).contains(&d));
     }
 
     #[test]
