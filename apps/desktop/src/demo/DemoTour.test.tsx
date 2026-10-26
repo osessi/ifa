@@ -12,7 +12,7 @@ vi.mock('@tauri-apps/api/core', () => ({
     return cmd === 'a11y_prefs' ? { reduceMotion, increaseContrast: false, reduceTransparency: false, accent: null } : null;
   }),
 }));
-// The graph draws with WebGL, which jsdom lacks: a stand-in that asks the core it was given for a page.
+// The graph draws on a canvas, which jsdom lacks: a stand-in that asks the core it was given for a page.
 const graphAnswers: unknown[] = [];
 vi.mock('../graph/hud/GraphView', () => ({
   GraphView: ({ invoke }: { invoke: (cmd: string, args?: unknown) => Promise<unknown> }) => {

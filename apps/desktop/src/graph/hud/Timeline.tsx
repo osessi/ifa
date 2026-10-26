@@ -3,13 +3,18 @@ import fr from '../../i18n/fr.json';
 import { fmt } from '../../i18n/format';
 import { toDay } from '../filters';
 import type { NavAction, NavContext, NavState } from '../nav';
-import { ageOf, ageOfArc, arcOf } from '../spiral';
+import { ageOf, ageOfArc, arcOf } from '../days';
+import { useA11y } from '../../theme/theme';
 
 const t = fr.graph.timeline;
 const DAY_MS = 86_400_000;
 const SETTLE_MS = 400;
 const REPLAY_MS = 20_000;
 const DRAG_PX = 4;
+const BINS = 60;
+const STILL_STEPS = 10;
+/** Without a selection, the last week of bars is lit. */
+const RECENT = 7;
 
 const addDays = (key: string, n: number) => new Date(Date.parse(`${key}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 
@@ -32,9 +37,10 @@ export function agoText(days: number): string {
 export type TimeFilter = { from: number; to: number } | null;
 
 /**
- * The scrubber under the spiral: today on the left, the oldest day on the right, on the spiral's own compressed
- * scale. A click moves the time cursor; a drag selects a period (shown at once, loaded after 400 ms still);
- * « Rejouer » grows the memory from its first day to today in 20 s (Esc or any drag stops it).
+ * The timeline under the constellation: today on the left, the oldest day on the right, recent days wider
+ * (`arcOf`), a histogram of what happened. A click moves the time cursor; a drag selects a period (shown at
+ * once, loaded after 400 ms still); « Rejouer » grows the memory from its first day to today in 20 s (Esc or
+ * any drag stops it), in ten still steps when animations are reduced.
  */
 export function Timeline(p: {
   ctx: NavContext;
@@ -53,6 +59,7 @@ export function Timeline(p: {
   const [sel, setSel] = useState<[number, number] | null>(null);
   const [replaying, setReplaying] = useState(false);
   const drag = useRef<{ x: number; age: number; moved: boolean } | null>(null);
+  const still = useA11y().reduceMotion;
 
   const ageAt = (clientX: number) => {
     const r = track.current!.getBoundingClientRect();
@@ -79,7 +86,8 @@ export function Timeline(p: {
     const t0 = performance.now();
     let frame = 0;
     const tick = () => {
-      const k = Math.min(1, (performance.now() - t0) / REPLAY_MS);
+      const raw = Math.min(1, (performance.now() - t0) / REPLAY_MS);
+      const k = still ? Math.ceil(raw * STILL_STEPS) / STILL_STEPS : raw;
       const age = Math.round(oldest * (1 - k));
       onFilter({ from: -1e9, to: toDay(localDay(addDays(today, -age)).to) });
       if (k < 1) frame = requestAnimationFrame(tick);
@@ -95,7 +103,7 @@ export function Timeline(p: {
       window.removeEventListener('keydown', onKey, true);
       onFilter(null);
     };
-  }, [replaying]);
+  }, [replaying, still]);
 
   const down = (e: ReactPointerEvent<HTMLDivElement>) => {
     setReplaying(false);
@@ -115,10 +123,15 @@ export function Timeline(p: {
     if (d && !d.moved) p.dispatch({ type: 'scrub', delta: ageAt(e.clientX) - nav.timeAge });
   };
 
-  // The day histogram of what is loaded: one bar per day with moments, height by count.
-  const bars = ctx.days.map((k) => ({ age: ageOf(k, today), n: Math.max(1, ctx.childrenOf(ctx.focusOf(k)?.id ?? k).length) }));
-  const most = Math.max(1, ...bars.map((b) => b.n));
+  // The histogram of what is loaded: the days with content summed into even bins (a stub where nothing happened).
+  const bins = new Array<number>(BINS).fill(0);
+  for (const k of ctx.days) {
+    const i = Math.min(BINS - 1, Math.floor(frac(ageOf(k, today)) * BINS));
+    bins[i]! += Math.max(1, ctx.childrenOf(ctx.focusOf(k)?.id ?? k).length);
+  }
+  const most = Math.max(1, ...bins);
   const selFrac = sel && [frac(Math.min(...sel)), frac(Math.max(...sel))];
+  const lit = (i: number) => (selFrac ? (i + 1) / BINS > selFrac[0]! && i / BINS < selFrac[1]! : i / BINS < frac(RECENT));
 
   return (
     <div className="graph-timeline" style={p.style} role="group" aria-label={t.label}>
@@ -148,12 +161,12 @@ export function Timeline(p: {
             p.dispatch({ type: 'scrub', delta: delta * (e.shiftKey ? 7 : 1) });
           }}
         >
-          <svg className="gl-hist" viewBox="0 0 1000 40" preserveAspectRatio="none" aria-hidden="true">
-            {bars.map((b) => (
-              <rect key={b.age} x={frac(b.age) * 1000 - 1.5} width={3} y={40 - (34 * b.n) / most} height={(34 * b.n) / most} rx={1} />
-            ))}
+          <svg className="gl-hist" viewBox={`0 0 ${BINS * 10} 40`} preserveAspectRatio="none" aria-hidden="true">
+            {bins.map((n, i) => {
+              const h = n ? 6 + (34 * n) / most : 2;
+              return <rect key={i} className={n && lit(i) ? 'is-lit' : undefined} x={i * 10 + 1.5} width={7} y={40 - h} height={h} rx={1.5} />;
+            })}
           </svg>
-          <div className="gl-spine" aria-hidden="true" />
           {selFrac && <div className="gl-sel" style={{ left: `${selFrac[0]! * 100}%`, width: `${(selFrac[1]! - selFrac[0]!) * 100}%` }} aria-hidden="true" />}
           <div className="gl-cursor" style={{ left: `${frac(nav.timeAge) * 100}%` }} aria-hidden="true" />
         </div>
@@ -174,7 +187,7 @@ export function Timeline(p: {
           {t.all}
         </button>
       )}
-      <button type="button" className="gl-btn" aria-pressed={replaying} onClick={() => {
+      <button type="button" className="gl-btn gl-replay" aria-pressed={replaying} onClick={() => {
           setSel(null);
           setReplaying((r) => !r);
         }}>

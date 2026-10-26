@@ -5,43 +5,8 @@
   overflow-wrap: anywhere;
 }
 
-/* Aido-Hwedo is always dark (owner decision 3). Its colours are `HUD_VARS` (graph/theme.ts),
+/* The memory graph is always dark (owner decision 3). Its colours are `HUD_VARS` (graph/theme.ts),
    set on `.graph-view`; fonts, radii and spacing are the house tokens. */
-.graph-stage {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  background: var(--bg);
-}
-
-/* Without a post-processing composer (low quality), the vignette is drawn here instead. */
-.graph-stage.graph-vignette::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: radial-gradient(ellipse at center, transparent 55%, var(--graph-vignette) 100%);
-}
-
-.graph-labels {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.graph-labels .plain.label {
-  position: absolute;
-  top: 0;
-  left: 0;
-  white-space: nowrap;
-  font: 500 var(--size-footnote) / 18px var(--font-ui);
-  letter-spacing: 0.01em;
-  color: var(--graph-label);
-  text-shadow: 0 0 6px var(--graph-label-shadow);
-  will-change: transform;
-}
 
 /* Inspector: a near-opaque panel over the scene (no CSS blur: glass is only native). */
 .graph-inspector {
@@ -384,7 +349,7 @@
   color-scheme: dark;
   color: var(--text);
   font: var(--text-body);
-  background: var(--bg);
+  background: var(--graph-stage), var(--bg);
 }
 
 .graph-stage-wrap {
@@ -525,17 +490,17 @@
   box-shadow: 0 0 6px var(--dot);
 }
 
-/* Timeline: the arm of the spiral laid flat, today on the left, red to violet as the scene's ribbon. */
+/* Timeline: a glass bar along the bottom, today on the left, the recent (or selected) bars in brass. */
 .graph-timeline {
   position: absolute;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 16px;
   box-sizing: border-box;
-  padding: 10px 12px;
+  padding: 0 16px;
   border: var(--hairline) solid var(--graph-hair);
-  border-radius: var(--radius-l);
-  background: var(--graph-chrome);
+  border-radius: 16px;
+  background: var(--graph-bar);
 }
 
 .gl-body {
@@ -552,30 +517,23 @@
 
 .gl-hist {
   position: absolute;
-  inset: 0 0 6px;
+  inset: 0;
   width: 100%;
-  height: calc(100% - 6px);
+  height: 100%;
 }
 
 .gl-hist rect {
   fill: var(--graph-hist);
 }
 
-.gl-spine {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 2px;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--graph-spine);
-  opacity: 0.85;
+.gl-hist rect.is-lit {
+  fill: var(--accent);
 }
 
 .gl-sel {
   position: absolute;
-  top: 0;
-  bottom: 0;
+  top: -2px;
+  bottom: -2px;
   border-radius: var(--radius-s);
   background: var(--graph-gold-soft);
   box-shadow: inset 0 0 0 1px var(--graph-gold-line);
@@ -583,37 +541,55 @@
 
 .gl-cursor {
   position: absolute;
-  top: -3px;
-  bottom: -1px;
+  top: -4px;
+  bottom: -2px;
   width: 2px;
   margin-left: -1px;
   border-radius: 1px;
-  background: var(--accent);
+  background: var(--graph-brass-light);
   box-shadow: 0 0 10px var(--graph-gold-glow);
 }
 
 .gl-ends {
   display: flex;
   justify-content: space-between;
-  margin-top: 3px;
+  margin-top: 2px;
   color: var(--text-2);
   font: var(--text-caption);
 }
 
-.gl-btn {
+.gl-btn,
+.g-btn {
   flex: none;
-  height: 28px;
-  padding: 0 12px;
-  border: var(--hairline) solid var(--graph-hair);
-  border-radius: var(--radius-s);
-  background: var(--fill);
-  color: var(--text);
+  height: 34px;
+  padding: 0 14px;
+  border: var(--hairline) solid var(--graph-hair-strong);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--graph-soft-text);
   font: var(--text-footnote);
 }
 
-.gl-btn[aria-pressed='true'] {
+.gl-btn:hover,
+.g-btn:hover {
+  background: var(--fill);
+}
+
+.gl-btn[aria-pressed='true'],
+.g-btn[aria-pressed='true'] {
+  border-color: transparent;
   background: var(--graph-gold-soft);
-  color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+/* « Rejouer » is the bar's main action. */
+.gl-replay:not([aria-pressed='true']),
+.g-btn-primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
 }
 
 /* Lock screen and empty memory: one centred message over the dark disc. */
@@ -662,11 +638,6 @@
   font: var(--size-caption) / 1.5 var(--font-mono);
 }
 
-.graph-bench-tiers button {
-  margin: 4px 4px 0 0;
-  font: inherit;
-}
-
 .graph-notice {
   position: absolute;
   margin: 0;
@@ -676,6 +647,604 @@
   color: var(--graph-danger-text);
 }
 
+/* The three views share an orb: a lit sphere in its category's colour (`--c`, `--deep`). */
+.g-orb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, var(--graph-orb-hi) 0%, var(--c) 48%, var(--deep) 100%);
+  box-shadow: 0 0 22px var(--c);
+}
+
+.g-orb-brass {
+  background: radial-gradient(circle at 38% 32%, var(--graph-brass-light) 0%, var(--graph-brass) 45%, var(--graph-brass-deep) 100%);
+  box-shadow: 0 0 50px var(--graph-gold-glow);
+}
+
+.g-card {
+  position: absolute;
+  box-sizing: border-box;
+  border: var(--hairline) solid var(--graph-hair);
+  border-radius: 16px;
+  background: var(--graph-panel);
+  box-shadow: var(--shadow-2);
+}
+
+.g-card h3,
+.go-panel h3 {
+  margin: 0;
+  color: var(--text-2);
+  font: 600 10.5px / 14px var(--font-ui);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.graph-toggle {
+  position: absolute;
+  height: 32px;
+}
+
+.gb-tail {
+  color: var(--accent-fg);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.gc-view,
+.go-view,
+.gf-view {
+  position: absolute;
+  inset: 0;
+  animation: g-in var(--dur-slow) var(--ease-standard);
+}
+
+@keyframes g-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* C · Constellation */
+.gc-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+.gc-core {
+  position: absolute;
+  width: 48px;
+  height: 48px;
+  margin: -24px 0 0 -24px;
+  pointer-events: none;
+}
+
+.gc-core-label {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--accent-fg);
+  font: 600 var(--size-footnote) / 16px var(--font-ui);
+}
+
+.gc-hub {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.gc-hub .g-orb {
+  box-shadow: 0 0 28px var(--c), 0 0 70px var(--c);
+  transition: transform var(--dur-base) var(--ease-standard);
+}
+
+.gc-hub:hover .g-orb,
+.gc-hub:focus-visible .g-orb {
+  transform: scale(1.2);
+}
+
+.gc-hub:disabled {
+  cursor: default;
+}
+
+.gc-hub:disabled .g-orb {
+  opacity: 0.35;
+  box-shadow: none;
+}
+
+.gc-hub-name {
+  position: absolute;
+  top: 28px;
+  left: 50%;
+  max-width: 200px;
+  overflow: hidden;
+  transform: translateX(-50%);
+  font: 600 var(--size-footnote) / 16px var(--font-ui);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 8px var(--graph-label-shadow);
+}
+
+.gc-hub:disabled .gc-hub-name {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.gc-tip {
+  position: absolute;
+  max-width: 260px;
+  padding: 3px 8px;
+  overflow: hidden;
+  transform: translate(-50%, -100%);
+  border-radius: var(--radius-s);
+  background: var(--graph-chrome-strong);
+  color: var(--text);
+  font: var(--text-footnote);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+/* A · Opon, the data overview */
+.go-svg,
+.gf-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.go-ring {
+  fill: none;
+  stroke: var(--graph-ring);
+}
+
+.go-ring-brass {
+  fill: none;
+  stroke: var(--graph-ring-brass);
+  stroke-dasharray: 2 6;
+}
+
+.go-ring-core {
+  fill: var(--fill);
+  stroke: var(--graph-ring-brass);
+}
+
+.go-core {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 32%, var(--graph-brass-light) 0%, var(--graph-brass) 38%, var(--graph-brass-deep) 100%);
+  box-shadow: 0 0 60px var(--graph-gold-glow);
+  color: var(--on-accent);
+}
+
+.go-core strong {
+  font: 700 18px / 22px var(--font-ui);
+}
+
+.go-core span {
+  font: 500 var(--size-caption) / 14px var(--font-ui);
+  opacity: 0.8;
+}
+
+.go-cat {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  transform: translate(-50%, -50%);
+  border: var(--hairline) solid var(--graph-hair-strong);
+  border-radius: 12px;
+  background: var(--graph-chrome-strong);
+  color: var(--graph-soft-text);
+  font: var(--size-caption) / 1 var(--font-ui);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.go-cat::before,
+.go-dot {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--c);
+}
+
+.go-count {
+  color: var(--text-2);
+}
+
+.go-beads {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.go-label-arm {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.go-label {
+  position: absolute;
+  top: -8px;
+  max-width: 124px;
+  overflow: hidden;
+  color: var(--text-2);
+  font: 400 11.5px / 16px var(--font-ui);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.go-label.is-strong {
+  color: var(--graph-item-text);
+}
+
+.go-label.is-on {
+  color: var(--graph-brass-light);
+  font-weight: 600;
+}
+
+.go-bead {
+  position: absolute;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  border: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, var(--graph-orb-hi) 0%, var(--c) 45%, var(--deep) 100%);
+  box-shadow: 0 0 12px var(--c);
+  cursor: pointer;
+  transition: transform var(--dur-base) var(--ease-standard);
+}
+
+.go-bead:hover,
+.go-bead:focus-visible {
+  transform: translate(-50%, -50%) scale(1.35);
+}
+
+.go-bead[aria-current='true'] {
+  box-shadow: 0 0 0 2px var(--graph-brass-light), 0 0 16px var(--c);
+}
+
+.go-rail {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 96px;
+}
+
+.go-month {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: var(--text-footnote);
+  white-space: nowrap;
+  text-align: start;
+}
+
+.go-month:first-child,
+.go-month[aria-pressed='true'] {
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+.go-month-bar {
+  flex: none;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--graph-gold-line);
+}
+
+.go-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 210px;
+  padding: 14px 16px;
+}
+
+.go-legend p {
+  margin: 0;
+}
+
+.go-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: var(--text-footnote);
+}
+
+.go-legend-row .go-dot {
+  width: 9px;
+  height: 9px;
+  box-shadow: 0 0 8px var(--c);
+}
+
+.go-legend-name {
+  flex: 1;
+  color: var(--graph-soft-text);
+}
+
+.go-muted {
+  color: var(--text-2);
+  font: var(--text-caption);
+}
+
+.go-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  overflow-y: auto;
+}
+
+.go-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.go-panel-head .g-orb {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  box-shadow: 0 0 18px var(--c);
+}
+
+.go-panel-head h2 {
+  margin: 0;
+  font: 600 16px / 20px var(--font-ui);
+}
+
+.go-panel-head p {
+  margin: 2px 0 0;
+  color: var(--text-2);
+  font: var(--text-footnote);
+}
+
+.go-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.go-stats div {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 2px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--fill);
+}
+
+.go-stats dd {
+  margin: 0;
+  font: 600 15px / 19px var(--font-ui);
+}
+
+.go-stats dt {
+  color: var(--text-2);
+  font: var(--text-caption);
+}
+
+.go-recent {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: -8px 0 0;
+  padding: 0;
+  list-style: none;
+  font: var(--text-footnote);
+}
+
+.go-recent li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  color: var(--graph-item-text);
+}
+
+.go-date,
+.gf-date {
+  flex: none;
+  min-width: 52px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.go-open {
+  margin-top: auto;
+}
+
+/* B · Faisceau, the fan of a focus */
+.gf-halo {
+  fill: none;
+  stroke-opacity: 0.3;
+  stroke-dasharray: 1 5;
+}
+
+.gf-link,
+.gf-item-link {
+  fill: none;
+  stroke: var(--graph-hair-strong);
+}
+
+.gf-link.is-on {
+  stroke: var(--graph-brass);
+  stroke-width: 1.6;
+}
+
+.gf-item-link {
+  stroke: var(--graph-gold-line);
+  stroke-opacity: 0.45;
+}
+
+.gf-item-link.is-on {
+  stroke-opacity: 1;
+}
+
+.gf-orb {
+  position: absolute;
+  transform: translate(-50%, -50%);
+}
+
+.gf-orb .g-orb {
+  box-shadow: 0 0 70px var(--c), inset 0 -12px 26px var(--graph-label-shadow);
+}
+
+.gf-title {
+  position: absolute;
+  width: 260px;
+  transform: translateX(-50%);
+  text-align: center;
+}
+
+.gf-title h2 {
+  margin: 0 0 4px;
+  overflow: hidden;
+  font: 600 20px / 26px var(--font-ui);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.gf-title p,
+.gf-empty {
+  margin: 0;
+  color: var(--text-2);
+  font: var(--text-footnote);
+}
+
+.gf-empty {
+  position: absolute;
+  max-width: 260px;
+  transform: translateY(-50%);
+}
+
+.gf-card {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  box-sizing: border-box;
+  padding: 0 16px;
+  transform: perspective(700px) rotateY(-14deg);
+  border: var(--hairline) solid var(--graph-hair-strong);
+  border-radius: 14px;
+  background: var(--graph-card);
+  box-shadow: var(--graph-shadow-card);
+  color: var(--graph-soft-text);
+  font: var(--text-footnote);
+  text-align: start;
+  transition: transform var(--dur-base) var(--ease-standard);
+}
+
+.gf-card:hover {
+  transform: perspective(700px) rotateY(-8deg);
+}
+
+.gf-count {
+  min-width: 44px;
+  color: var(--c);
+  font: 600 28px / 1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.gf-card[aria-pressed='true'] {
+  border-color: var(--graph-gold-line);
+  background: var(--graph-gold-card);
+  box-shadow: 0 0 34px var(--graph-gold-glow);
+  color: var(--accent-fg);
+}
+
+.gf-card[aria-pressed='true'] .gf-count {
+  color: var(--graph-brass-light);
+}
+
+.gf-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gf-items li {
+  position: absolute;
+  transform: translateY(-50%);
+}
+
+.gf-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 0 12px;
+  border: var(--hairline) solid var(--graph-hair);
+  border-radius: 10px;
+  background: var(--graph-chrome);
+  color: var(--graph-item-text);
+  font: var(--text-footnote);
+  text-align: start;
+}
+
+.gf-item:hover {
+  background: var(--fill-strong);
+}
+
+.gf-item[aria-current='true'] {
+  border-color: var(--graph-gold-line);
+  background: var(--graph-gold-soft);
+}
+
+.gf-more {
+  justify-content: center;
+  color: var(--text-2);
+}
+
+.gf-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--c);
+}
+
+.gf-item-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Reduced motion: the house durations are 0 (tokens.css), which stops every fade and hover move above. */
 @media (prefers-reduced-motion: reduce) {
   .graph-inspector {
     animation: none;

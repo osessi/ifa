@@ -5,7 +5,7 @@ import { fmt } from '../../i18n/format';
 import { dateInputValue, factPatch, forgetConfirmText, formatMinutes, parseDateInput } from '../../memory/memoryLogic';
 import { Button } from '../../ui/Button';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
-import type { NavAction, NavContext, NavState } from '../nav';
+import type { Focus, NavAction, NavContext, NavState } from '../nav';
 import type { GraphStore } from '../store';
 import { TEXT_MAX, displayText } from '../text';
 import {
@@ -48,6 +48,10 @@ export interface InspectorProps {
   /** Deleted for good: drop it from the store and the navigation at once (graph id, or a fact id). */
   onDeleted: (target: ForgetTarget, id: string) => void;
   onFail: (e: unknown) => void;
+  /** Shows this instead of the navigation's focus (an item picked in the fan). */
+  focus?: Focus;
+  /** An extra action at the foot of the panel (« Centrer sur cet élément »). */
+  action?: ReactNode;
   style?: CSSProperties;
 }
 
@@ -366,7 +370,7 @@ function FactRow({ f, call, ask, onChanged, onFail }: { f: FactItem; call: Call;
 
 /** What happened: the glass panel for the focused day, week, month or node. */
 export function Inspector(p: InspectorProps) {
-  const focus = p.nav.stack[p.nav.stack.length - 1]!;
+  const focus = p.focus ?? p.nav.stack[p.nav.stack.length - 1]!;
   const focusId = focus.level === 'overview' ? null : focus.id;
   const [loaded, setLoaded] = useState<{ id: string; data: Loaded | null } | null>(null);
   const [reload, setReload] = useState(0);
@@ -550,6 +554,7 @@ export function Inspector(p: InspectorProps) {
         {close}
         <div className="gi-scroll">
           {content}
+          {p.action && !editing && <div className="gi-actions gi-foot">{p.action}</div>}
           {deleteOf && !editing && (
             <div className="gi-actions gi-foot">
               <Button variant="destructive" onClick={() => setConfirm(deleteOf)}>

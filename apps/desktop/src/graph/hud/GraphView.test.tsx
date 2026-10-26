@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
-import type { EntityRecord, EpisodeRecord, GraphNode } from '@ifa/protocol';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { EntityRecord, EpisodeRecord, GraphEdge, GraphNode } from '@ifa/protocol';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { GraphCanvasProps } from '../scene/GraphCanvas';
-import type { GraphStore } from '../store';
 import { THEME } from '../theme';
 import { GraphView } from './GraphView';
 
 afterEach(cleanup);
+
+// The accessibility preferences (reduced motion) come from the core: none here.
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => undefined) }));
+
+// jsdom has no 2D canvas: the constellation skips drawing (as a webview without one would).
+HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
 
 // jsdom has no modal dialogs yet: the smallest stand-in for what ConfirmDialog uses.
 HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
@@ -76,29 +81,24 @@ function fakeCore(items: GraphNode[], extra: Record<string, Handler> = {}) {
   return { invoke, listen, fire };
 }
 
-/** Stands for the WebGL scene: shows the navigation and keeps the store it was given. */
-let lastStore: GraphStore | null = null;
-function FakeScene(p: GraphCanvasProps) {
-  lastStore = p.store;
-  const top = p.nav.stack[p.nav.stack.length - 1]!;
-  return <div data-testid="scene" data-focus={top.level === 'overview' ? 'overview' : top.id} data-age={p.nav.timeAge} data-nodes={p.store.nodeCount} />;
-}
-
-const scene = () => screen.getByTestId('scene');
+/** The stage carries the view, the focus, the time cursor and the loaded count as data attributes. */
+const scene = () => document.querySelector<HTMLElement>('[data-graph-stage]')!;
 
 describe('GraphView', () => {
   it('lock_event_clears_store', async () => {
     const core = fakeCore([awa, call]);
-    render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+    render(<GraphView invoke={core.invoke} listen={core.listen} />);
     await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
     core.fire('memory-locked', null);
     expect(await screen.findByText('Votre mémoire est verrouillée')).toBeTruthy();
-    expect(lastStore!.nodeCount).toBe(0);
+    expect(scene().dataset.nodes).toBe('0');
+    // Nothing of the memory stays on screen.
+    expect(screen.queryByText('Awa')).toBeNull();
   });
 
   it('empty_memory_shows_empty_state', async () => {
     const core = fakeCore([]);
-    render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+    render(<GraphView invoke={core.invoke} listen={core.listen} />);
     expect(await screen.findByText('Votre mémoire est encore vide. Parlez avec Ifa, elle se remplira ici.')).toBeTruthy();
   });
 
@@ -111,7 +111,7 @@ describe('GraphView', () => {
         return { nodes: p.kinds?.includes('summary') ? [] : [call], edges: [], next: null };
       },
     });
-    render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+    render(<GraphView invoke={core.invoke} listen={core.listen} />);
     await waitFor(() => expect(scene().dataset.nodes).toBe('1'));
     core.fire('graph-focus', { id: 'entity:awa' });
     await waitFor(() => expect(scene().dataset.focus).toBe('entity:awa'));
@@ -126,7 +126,7 @@ describe('GraphView', () => {
       return { hits: [], range: p.when ? range : null, mode: 'fts_only' };
     });
     const core = fakeCore([call], { memory_search: search });
-    render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+    render(<GraphView invoke={core.invoke} listen={core.listen} />);
     await waitFor(() => expect(scene().dataset.nodes).toBe('1'));
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'il y a deux jours' } });
     await waitFor(() => expect(scene().dataset.age).toBe('2'));
@@ -137,26 +137,26 @@ describe('GraphView', () => {
 
   it('midnight_rebase_shifts_the_cursor', async () => {
     // M6: the old day travels with the action, so a context already rebuilt for the new day still shifts.
-    let midnight: ((today: string) => void) | null = null;
-    function MidnightScene(p: GraphCanvasProps) {
-      midnight = p.onMidnight;
-      return <FakeScene {...p} />;
-    }
     const core = fakeCore([call]);
-    render(<GraphView invoke={core.invoke} listen={core.listen} Scene={MidnightScene} />);
+    render(<GraphView invoke={core.invoke} listen={core.listen} />);
     await waitFor(() => expect(scene().dataset.nodes).toBe('1'));
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     const before = Number(scene().dataset.age);
     const d = new Date();
-    const tomorrow = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 12);
-    const key = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
-    act(() => midnight!(key));
-    await waitFor(() => expect(Number(scene().dataset.age)).toBe(before + 1));
+    const tomorrow = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 12).getTime();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(tomorrow);
+    try {
+      // Showing the window again checks the day (the timer does the same at midnight).
+      act(() => void document.dispatchEvent(new Event('visibilitychange')));
+      await waitFor(() => expect(Number(scene().dataset.age)).toBe(before + 1));
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('external_forget_pops_focus_and_clears_inspector', async () => {
     const core = fakeCore([awa, call], inspectorReads);
-    render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+    render(<GraphView invoke={core.invoke} listen={core.listen} />);
     await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
     core.fire('graph-focus', { id: 'episode:call' });
     expect(await screen.findByText('Awa rappelle demain pour le devis.')).toBeTruthy();
@@ -169,7 +169,7 @@ describe('GraphView', () => {
   it('full_reload_without_the_focus_pops_it', async () => {
     const items = [awa, call];
     const core = fakeCore(items, inspectorReads);
-    render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+    render(<GraphView invoke={core.invoke} listen={core.listen} />);
     await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
     core.fire('graph-focus', { id: 'episode:call' });
     expect(await screen.findByText('Awa rappelle demain pour le devis.')).toBeTruthy();
@@ -190,48 +190,12 @@ describe('GraphView', () => {
         return { nodes: p.kinds?.includes('summary') ? [] : [call], edges: [], next: null };
       },
     });
-    render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+    render(<GraphView invoke={core.invoke} listen={core.listen} />);
     await waitFor(() => expect(scene().dataset.nodes).toBe('1'));
     core.fire('graph-focus', { id: 'episode:call' });
     fireEvent.click(await screen.findByRole('button', { name: 'Awa' }));
     await waitFor(() => expect(scene().dataset.focus).toBe('entity:awa'));
     expect(core.invoke).toHaveBeenCalledWith('memory_graph', { params: { ids: ['entity:awa'] } });
-  });
-
-  it('hidden_window_ends_the_layout_worker', async () => {
-    const workers: { terminated: boolean }[] = [];
-    class FakeWorker {
-      terminated = false;
-      onmessage: unknown = null;
-      onerror: unknown = null;
-      constructor() {
-        workers.push(this);
-      }
-      postMessage() {}
-      terminate() {
-        this.terminated = true;
-      }
-    }
-    vi.stubGlobal('Worker', FakeWorker);
-    const setHidden = (h: boolean) => {
-      Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
-      act(() => void document.dispatchEvent(new Event('visibilitychange')));
-    };
-    try {
-      const core = fakeCore([awa, call]);
-      render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
-      await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
-      await waitFor(() => expect(workers.length).toBeGreaterThan(0));
-      setHidden(true);
-      expect(workers.every((w) => w.terminated)).toBe(true);
-      const before = workers.length;
-      setHidden(false);
-      expect(workers.length).toBe(before + 1);
-      expect(workers.at(-1)!.terminated).toBe(false);
-    } finally {
-      vi.unstubAllGlobals();
-      Reflect.deleteProperty(document, 'hidden');
-    }
   });
 
   it('graph_ignores_theme', async () => {
@@ -240,14 +204,14 @@ describe('GraphView', () => {
     Object.assign(root.dataset, { theme: 'light', contrast: 'more', accent: 'brass' });
     try {
       const core = fakeCore([call]);
-      const { container } = render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+      const { container } = render(<GraphView invoke={core.invoke} listen={core.listen} />);
       await waitFor(() => expect(scene().dataset.nodes).toBe('1'));
       const view = container.querySelector<HTMLElement>('.graph-view')!;
       // Inline custom properties win over every `:root[data-…]` rule of tokens.css.
       expect(view.style.getPropertyValue('--bg')).toBe(THEME.background);
       expect(view.style.getPropertyValue('--surface')).not.toBe('');
-      expect(view.style.getPropertyValue('--accent')).toBe(THEME.colors.day);
-      expect(view.style.getPropertyValue('--text')).toMatch(/^rgba\(236, 233, 244/);
+      expect(view.style.getPropertyValue('--accent')).toBe(THEME.brass.base);
+      expect(view.style.getPropertyValue('--text')).toBe('#E8ECF1');
     } finally {
       for (const k of ['theme', 'contrast', 'accent']) delete root.dataset[k];
     }
@@ -256,7 +220,7 @@ describe('GraphView', () => {
   it('inspector_delete_asks_in_the_house_dialog', async () => {
     const forget = vi.fn(() => ({ deleted: 1 }));
     const core = fakeCore([awa, call], { ...inspectorReads, memory_forget: forget });
-    render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+    render(<GraphView invoke={core.invoke} listen={core.listen} />);
     await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
     core.fire('graph-focus', { id: 'episode:call' });
     await screen.findByText('Awa rappelle demain pour le devis.');
@@ -277,5 +241,88 @@ describe('GraphView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Supprimer…' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Supprimer définitivement' }));
     await waitFor(() => expect(forget).toHaveBeenCalledTimes(1));
+  });
+
+  describe('views', () => {
+    const link: GraphEdge = { id: 'mention:call:awa', kind: 'mention', source: 'episode:call', target: 'entity:awa', label: null, weight: 1, firstAt: NOW, lastAt: NOW, validFrom: null, validTo: null, factId: null };
+    /** Awa and the call, linked. */
+    const linked = (extra: Record<string, Handler> = {}) =>
+      fakeCore([awa, call], {
+        ...inspectorReads,
+        memory_graph: (args) => {
+          const p = (args?.params ?? {}) as { kinds?: string[]; ids?: string[] };
+          if (p.ids) return { nodes: [awa, call].filter((n) => p.ids!.includes(n.id)), edges: [link], next: null };
+          return p.kinds?.includes('summary') ? { nodes: [], edges: [], next: null } : { nodes: [awa, call], edges: [link], next: null };
+        },
+        ...extra,
+      });
+
+    it('constellation_shows_every_hub_even_with_little_data', async () => {
+      const core = fakeCore([call]);
+      render(<GraphView invoke={core.invoke} listen={core.listen} />);
+      await waitFor(() => expect(scene().dataset.nodes).toBe('1'));
+      expect(scene().dataset.view).toBe('constellation');
+      // Six categories around « Vous »; the empty ones wait, disabled.
+      expect(screen.getAllByRole('button', { name: /en tout|rien pour l’instant/ })).toHaveLength(6);
+      expect((screen.getByRole('button', { name: /^Personnes.*rien/ }) as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.getByRole('button', { name: /^Moments.*Appel avec Awa, 1 en tout/ })).toBeTruthy();
+      expect(screen.getByText('Vous')).toBeTruthy();
+    });
+
+    it('hub_opens_the_fan_then_back_returns', async () => {
+      const core = linked();
+      render(<GraphView invoke={core.invoke} listen={core.listen} />);
+      await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
+      fireEvent.click(screen.getByRole('button', { name: /^Personnes.*Awa/ }));
+      await waitFor(() => expect(scene().dataset.view).toBe('faisceau'));
+      expect(scene().dataset.focus).toBe('entity:awa');
+      // One card (the call's category), open by default, and its list.
+      const card = within(screen.getByRole('group', { name: 'Ce qui y est lié' })).getByRole('button', { name: /Moments/ });
+      expect(card.getAttribute('aria-pressed')).toBe('true');
+      // An item shows beside the fan; « Centrer » makes it the focus.
+      fireEvent.click(within(screen.getByRole('list', { name: 'Moments' })).getByRole('button', { name: /Appel avec Awa/ }));
+      expect(await screen.findByText('Awa rappelle demain pour le devis.')).toBeTruthy();
+      expect(scene().dataset.focus).toBe('entity:awa');
+      fireEvent.click(screen.getByRole('button', { name: 'Centrer sur cet élément' }));
+      await waitFor(() => expect(scene().dataset.focus).toBe('episode:call'));
+      // A moment's path is its time: back goes to its day (a fan of that day), then to the constellation.
+      fireEvent.click(screen.getByRole('button', { name: 'Revenir en arrière' }));
+      await waitFor(() => expect(scene().dataset.focus).toMatch(/^\d{4}-\d{2}-\d{2}$/));
+      expect(scene().dataset.view).toBe('faisceau');
+      fireEvent.click(screen.getByRole('button', { name: 'Revenir en arrière' }));
+      await waitFor(() => expect(scene().dataset.view).toBe('constellation'));
+    });
+
+    it('overview_button_opens_the_ring_and_a_bead_its_fan', async () => {
+      const core = linked();
+      render(<GraphView invoke={core.invoke} listen={core.listen} />);
+      await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
+      const toggle = screen.getByRole('button', { name: 'Aperçu des données' });
+      fireEvent.click(toggle);
+      expect(scene().dataset.view).toBe('ring');
+      expect(toggle.getAttribute('aria-pressed')).toBe('true');
+      // The card beside the ring follows the bead under the keyboard.
+      const bead = screen.getByRole('button', { name: 'Awa, Personnes' });
+      fireEvent.focus(bead);
+      expect(within(screen.getByRole('complementary', { name: 'Élément survolé' })).getByText('personne')).toBeTruthy();
+      fireEvent.click(bead);
+      await waitFor(() => expect(scene().dataset.view).toBe('faisceau'));
+      expect(scene().dataset.focus).toBe('entity:awa');
+      // Esc closes the side panel, then goes back: to the ring, the overview the owner came from.
+      fireEvent.keyDown(window, { key: 'Escape' });
+      fireEvent.keyDown(window, { key: 'Escape' });
+      await waitFor(() => expect(scene().dataset.view).toBe('ring'));
+    });
+
+    it('category_chip_filters_the_hubs', async () => {
+      const core = linked();
+      render(<GraphView invoke={core.invoke} listen={core.listen} />);
+      await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
+      const chip = within(screen.getByRole('group', { name: 'Types affichés' })).getByRole('button', { name: 'Personnes' });
+      fireEvent.click(chip);
+      expect(chip.getAttribute('aria-pressed')).toBe('false');
+      expect(screen.queryByRole('button', { name: /^Personnes.*Awa/ })).toBeNull();
+      expect(screen.getByRole('button', { name: /^Moments.*en tout/ })).toBeTruthy();
+    });
   });
 });

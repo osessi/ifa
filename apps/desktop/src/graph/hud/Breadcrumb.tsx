@@ -18,12 +18,29 @@ export function crumbLabel(f: Focus, store: GraphStore, today: string): string {
 }
 
 /** « Mémoire › octobre › semaine du 12 › mardi 14 › Appel avec Awa »: each crumb goes back there. */
-export function Breadcrumb({ stack, store, today, dispatch, style }: { stack: Focus[]; store: GraphStore; today: string; dispatch: (a: NavAction) => void; style?: CSSProperties }) {
+export function Breadcrumb({
+  stack,
+  store,
+  today,
+  tail,
+  dispatch,
+  style,
+}: {
+  stack: Focus[];
+  store: GraphStore;
+  today: string;
+  /** The fan's open card, after the last crumb (« › Moments »). */
+  tail?: string | null;
+  dispatch: (a: NavAction) => void;
+  style?: CSSProperties;
+}) {
   return (
     <nav className="graph-breadcrumb" aria-label={t.path} style={style}>
-      <button type="button" className="gb-back" aria-label={t.back} title={t.back} disabled={stack.length < 2} onClick={() => dispatch({ type: 'back' })}>
-        ‹
-      </button>
+      {stack.length > 1 && (
+        <button type="button" className="gb-back" aria-label={t.back} title={t.back} onClick={() => dispatch({ type: 'back' })}>
+          ‹
+        </button>
+      )}
       <ol>
         {stack.map((f, i) => {
           const last = i === stack.length - 1;
@@ -43,6 +60,12 @@ export function Breadcrumb({ stack, store, today, dispatch, style }: { stack: Fo
             </li>
           );
         })}
+        {tail && (
+          <li className="gb-tail">
+            <span className="gb-sep" aria-hidden="true">›</span>
+            {tail}
+          </li>
+        )}
       </ol>
     </nav>
   );

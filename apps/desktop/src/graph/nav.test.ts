@@ -1,6 +1,6 @@
 import type { GraphNode } from '@ifa/protocol';
 import { describe, expect, it } from 'vitest';
-import { cameraTarget, initialNav, navContext, navReduce, type NavAction, type NavState } from './nav';
+import { initialNav, navContext, navReduce, type NavAction, type NavState } from './nav';
 import { GraphStore } from './store';
 
 const DAY = 86_400_000;
@@ -192,21 +192,5 @@ describe('navReduce', () => {
     expect(run({ type: 'select', id: 'episode:call' }, { type: 'closeInspector' }).inspectorOpen).toBe(false);
     expect(run({ type: 'select', id: 'episode:call' }, { type: 'closeInspector' }, { type: 'inspect' }).inspectorOpen).toBe(true);
     expect(run({ type: 'inspect' }).inspectorOpen).toBe(false);
-  });
-});
-
-describe('cameraTarget', () => {
-  it('camera_target_by_level', () => {
-    const { run } = setup(october());
-    const pos = { of: (id: string) => (id === 'missing' ? null : ([1, 2, 3] as [number, number, number])), radius: 30 };
-    const period = run({ type: 'scrub', delta: 7 }, { type: 'zoomIn' });
-    expect(cameraTarget(period, pos)).toEqual({ target: [1, 2, 3], distance: 40 });
-    expect(cameraTarget(run({ type: 'select', id: 'summary:d20261014' }), pos).distance).toBe(14);
-    expect(cameraTarget(run({ type: 'select', id: 'episode:call' }), pos).distance).toBe(6);
-    const o0 = cameraTarget(initialNav(), pos);
-    const o7 = cameraTarget(run({ type: 'scrub', delta: 7 }), pos);
-    expect(o0.distance).toBeGreaterThan(40);
-    // The overview target slides along the arm with the time cursor.
-    expect(o7.target).not.toEqual(o0.target);
   });
 });

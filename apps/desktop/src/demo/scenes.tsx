@@ -12,7 +12,7 @@ const b = t.beats;
 /** Words of the dictated sentence appear one after the other, as if spoken. */
 const WORD_MS = 280;
 
-// The real graph window, loaded only when its step shows (it brings the 3D renderer).
+// The real graph window, loaded only when its step shows.
 const GraphView = lazy(() => import('../graph/hud/GraphView').then((m) => ({ default: m.GraphView })));
 
 /** A step's own little timeline: 0, 1, … `last`, one every `ms`; at once on `last` when motion is reduced. */

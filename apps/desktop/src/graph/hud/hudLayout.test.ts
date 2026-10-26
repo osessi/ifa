@@ -34,16 +34,24 @@ describe('layoutHud', () => {
         // The inspector sits on the side opposite the keep-out.
         const left = k.x + k.width / 2 < w / 2;
         expect(hud.inspector.x > w / 2, `${where}: inspector side`).toBe(left);
-        expect(hud.inspector.width).toBe(360);
-        expect(hud.timeline.height).toBe(72);
+        expect(hud.inspector.width).toBe(340);
+        expect(hud.timeline.height).toBe(64);
+        // The overview (no inspector) keeps out of it too.
+        for (const [name, r] of Object.entries(layoutHud({ w, h }, k, false))) expect(intersects(r, k), `${where}: overview ${name}`).toBe(false);
       }
     });
   }
 
   it('hud_without_keepout_defaults', () => {
     const hud = layoutHud({ w: 1440, h: 900 }, null);
-    expect(hud.inspector).toEqual({ x: 1440 - 16 - 360, y: TITLE_BAR, width: 360, height: 900 - TITLE_BAR - 16 });
-    expect(hud.timeline).toEqual({ x: 16, y: 900 - 16 - 72, width: 1440 - 16 - 360 - 16 - 16, height: 72 });
+    expect(hud.inspector).toEqual({ x: 1440 - 16 - 340, y: TITLE_BAR, width: 340, height: 900 - TITLE_BAR - 16 });
+    expect(hud.timeline).toEqual({ x: 16, y: 900 - 16 - 64, width: 1440 - 16 - 340 - 16 - 16, height: 64 });
+    // The view toggle closes the breadcrumb's row, at the other end.
+    expect(hud.toggle.y).toBe(TITLE_BAR);
+    expect(hud.toggle.x + hud.toggle.width).toBe(1440 - 16 - 340 - 16);
+    expect(intersects(hud.toggle, hud.breadcrumb)).toBe(false);
+    // The overview has no inspector: its timeline spans the window.
+    expect(layoutHud({ w: 1440, h: 900 }, null, false).timeline.width).toBe(1440 - 32);
     expect(hud.breadcrumb.x).toBe(16);
     expect(hud.breadcrumb.y).toBe(TITLE_BAR);
     expect(intersects(hud.breadcrumb, { x: 0, y: 0, width: 80, height: TITLE_BAR })).toBe(false);
@@ -52,6 +60,6 @@ describe('layoutHud', () => {
     // Narrow windows: the inspector overlays the scene, the bars use the whole width.
     const narrow = layoutHud({ w: 800, h: 600 }, null);
     expect(narrow.timeline.width).toBe(800 - 32);
-    expect(narrow.inspector.x).toBe(800 - 16 - 360);
+    expect(narrow.inspector.x).toBe(800 - 16 - 340);
   });
 });

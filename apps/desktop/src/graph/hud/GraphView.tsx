@@ -2,27 +2,28 @@ import '../graph.css';
 import type { ForgetTarget, MemoryItemKind } from '@ifa/protocol';
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import fr from '../../i18n/fr.json';
 import { BenchOverlay } from '../bench/BenchOverlay';
 import type { BenchStats } from '../bench/bench';
+import { ALL_GROUPS, maskOf, type TypeGroup } from '../groups';
 import { keyToAction } from '../input';
-import type { Tier } from '../quality';
-import { placeAll, runLayout } from '../layout';
 import { initialNav, navContext, navReduce, type NavAction, type NavContext } from '../nav';
-import type { GraphCanvasProps } from '../scene/GraphCanvas';
 import { GraphSource, type GraphChange, type GraphFocus } from '../source';
-import { dayKeyOf } from '../spiral';
+import { dayKeyOf, msUntilNextMidnight } from '../days';
 import { GraphStore, TIER_BUDGET } from '../store';
-import { HUD_VARS, typeSize } from '../theme';
-import { Breadcrumb } from './Breadcrumb';
+import { HUD_VARS } from '../theme';
+import { Constellation } from '../views/Constellation';
+import { Faisceau } from '../views/Faisceau';
+import { Opon, type MonthFilter } from '../views/Opon';
+import { Breadcrumb, crumbLabel } from './Breadcrumb';
 import { EmptyState } from './EmptyState';
 import { layoutHud, place, type Rect } from './hudLayout';
 import { Inspector, type Call } from './Inspector';
 import { LockScreen } from './LockScreen';
 import { SearchField } from './SearchField';
 import { Timeline, type TimeFilter } from './Timeline';
-import { ALL_GROUPS, TypeFilter, maskOf, type TypeGroup } from './TypeFilter';
+import { TypeFilter } from './TypeFilter';
 
 type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 type Listen = (event: string, cb: (e: { payload: unknown }) => void) => Promise<() => void>;
@@ -32,53 +33,60 @@ const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
 /** Float days wide enough for "everything" in the shader's time filter. */
 const ALL_TIME = 1e9;
 
-// The scene (three.js) loads with the graph view only, and never under tests.
-const DefaultScene = lazy(() => import('../scene/GraphCanvas').then((m) => ({ default: m.GraphCanvas })));
+/** Below this height (the demo's frame) the views keep the stage to themselves: no chips, no timeline. */
+const ROOMY = 480;
+const M = 16;
 const defaultListen: Listen = (event, cb) => getCurrentWebviewWindow().listen(event, cb);
 const defaultInvoke: Invoke = (cmd, args) => tauriInvoke(cmd, args);
 
 class Locked extends Error {}
 const isLocked = (e: unknown) => e instanceof Locked || e === 'locked' || e === 'refused';
 
+/** Which overview shows: the constellation (default) or the « Aperçu des données » ring. */
+export type Overview = 'constellation' | 'ring';
+
 /**
- * Aido-Hwedo, the graph window: owns the store, its source, the navigation and the HUD around the scene. The
- * memory lock clears everything at once; the HUD never enters the orb's keep-out.
+ * The memory graph window: owns the store, its source, the navigation and the HUD around the three views (the
+ * constellation and the ring for the overview, the fan for a focus). The memory lock clears everything at once;
+ * the HUD never enters the orb's keep-out.
  */
 export function GraphView({
   invoke = defaultInvoke,
   listen = defaultListen,
-  Scene = DefaultScene,
   budget = TIER_BUDGET.low,
+  overview: initialOverview = 'constellation',
   bench,
 }: {
   invoke?: Invoke;
   listen?: Listen;
-  Scene?: ComponentType<GraphCanvasProps>;
   budget?: { nodes: number; edges: number };
+  /** The overview to open on (the gallery shows both). */
+  overview?: Overview;
   /** Dev bench only: shows its overlay and feeds it. */
   bench?: BenchStats;
 }) {
-  // shortcut: the low tier's budget on every machine; the owner bench (Task 12) decides whether `high` loads more.
+  // shortcut: the low tier's budget on every machine; the owner bench decides whether `high` loads more.
   const store = useMemo(() => new GraphStore(budget), [budget]);
-  const [forcedTier, setForcedTier] = useState<Tier | null>(null);
   const [version, setVersion] = useState(0);
   const [today, setToday] = useState(() => dayKeyOf(Date.now(), TZ));
   const [nav, setNav] = useState(initialNav);
+  const [overview, setOverview] = useState<Overview>(initialOverview);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [fanGroup, setFanGroup] = useState<TypeGroup | null>(null);
   const [locked, setLocked] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [keepout, setKeepout] = useState<Rect | null>(null);
-  const [cpuArch, setCpuArch] = useState<string | null>(null);
-  const [win, setWin] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  const [size, setSize] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
   const [groups, setGroups] = useState<Set<TypeGroup>>(() => new Set(ALL_GROUPS));
   const [time, setTime] = useState<TimeFilter>(null);
+  const [month, setMonth] = useState<MonthFilter>(null);
   const [inspectorTick, setInspectorTick] = useState(0);
-  const [hidden, setHidden] = useState(() => document.hidden);
-  const [positions, setPositions] = useState<Float32Array>(() => new Float32Array(3 * store.capacity));
 
   const source = useRef<GraphSource | null>(null);
   const ready = useRef<Promise<void>>(Promise.resolve());
   const ranged = useRef(false);
+  const view = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const hud = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -110,6 +118,7 @@ export function GraphView({
     setLocked(true);
     setLoaded(false);
     setNotice(null);
+    setPreview(null);
     setNav(initialNav());
     setVersion(store.version);
   }, [store]);
@@ -129,7 +138,7 @@ export function GraphView({
     [invoke],
   );
 
-  // A period from search, the timeline or the agent: fly there, then load what it holds.
+  // A period from search, the timeline or the agent: go there, then load what it holds.
   const jump = useCallback(
     async (range: { from: number; to: number }) => {
       dispatch({ type: 'jumpTo', range });
@@ -141,6 +150,7 @@ export function GraphView({
   const pick = useCallback(
     async (id: string) => {
       await source.current?.ensure([id]);
+      setPreview(null);
       dispatch({ type: 'select', id });
     },
     [dispatch],
@@ -160,6 +170,7 @@ export function GraphView({
   const onChanged = useRef<(c: GraphChange) => void>(() => undefined);
   onChanged.current = ({ removed, touched }) => {
     for (const id of removed) dispatch({ type: 'deleted', id });
+    setPreview((p) => (p !== null && removed.includes(p) ? null : p));
     const top = navRef.current.stack[navRef.current.stack.length - 1]!;
     if (removed.length || touched === null || (top.level !== 'overview' && touched.includes(top.id))) setInspectorTick((n) => n + 1);
   };
@@ -181,50 +192,47 @@ export function GraphView({
     };
   }, [invoke, listen, store, updated, lock, fail]);
 
-  // Keep-out (orb + bubble), the CPU for the quality tier, the window's size.
+  // Keep-out (orb + bubble), and the view's own size (the window's, or its frame in the demo and the gallery).
   useEffect(() => {
     let dead = false;
     let un: (() => void) | undefined;
     invoke('graph_keepout').then((r) => !dead && setKeepout((r as Rect | null) ?? null), () => undefined);
-    invoke('graph_cpu_arch').then((r) => !dead && setCpuArch(typeof r === 'string' ? r : null), () => undefined);
     void listen('graph-keepout', (e) => setKeepout((e.payload as Rect | null) ?? null)).then((u) => (dead ? u() : (un = u)));
-    const onResize = () => setWin({ w: window.innerWidth, h: window.innerHeight });
-    const onVisibility = () => setHidden(document.hidden);
-    window.addEventListener('resize', onResize);
-    document.addEventListener('visibilitychange', onVisibility);
+    const measure = () => {
+      const r = view.current?.getBoundingClientRect();
+      setSize(r && r.width > 0 ? { w: r.width, h: r.height } : { w: window.innerWidth, h: window.innerHeight });
+    };
+    measure();
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    if (ro && view.current) ro.observe(view.current);
+    window.addEventListener('resize', measure);
     return () => {
       dead = true;
       un?.();
-      window.removeEventListener('resize', onResize);
-      document.removeEventListener('visibilitychange', onVisibility);
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
     };
   }, [invoke, listen]);
 
-  // Positions: the spiral (pure), then the light entity force in the worker, re-run when the store or the day changes.
-  // A hidden or minimised window ends the worker; showing it again re-runs the layout.
+  // One timer, for the next local midnight; none while the window is hidden.
   useEffect(() => {
-    const t0 = performance.now();
-    const pos = new Float32Array(3 * store.capacity);
-    placeAll(store, today, TZ, pos);
-    setPositions(pos);
-    const timed = () => bench?.layout(performance.now() - t0);
-    if (hidden || typeof Worker === 'undefined') return timed();
-    const movable = new Uint8Array(store.capacity);
-    const sizes = new Float32Array(store.capacity);
-    let entities = 0;
-    for (const s of store.live()) {
-      if (store.node(s).kind === 'entity') {
-        movable[s] = 1;
-        entities++;
-      }
-      sizes[s] = typeSize(store.buffers.typeIndex[s]!, store.buffers.importance[s]!) / 2;
-    }
-    if (entities === 0) return timed();
-    return runLayout({ positions: pos.slice(), anchors: pos.slice(), movable, sizes }, (p, done) => {
-      setPositions(p);
-      if (done) timed();
-    });
-  }, [store, version, today, hidden, bench]);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (document.hidden) return;
+      const now = Date.now();
+      const day = dayKeyOf(now, TZ);
+      if (day !== todayRef.current) return onMidnight(day);
+      timer = setTimeout(arm, msUntilNextMidnight(now, TZ) + 1_000);
+    };
+    arm();
+    document.addEventListener('visibilitychange', arm);
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', arm);
+    };
+  }, [today]);
 
   // Keyboard, and every input keeps the unlock alive.
   useEffect(() => {
@@ -251,19 +259,17 @@ export function GraphView({
     };
   }, [dispatch]);
 
-  const onMidnight = useCallback(
-    (next: string) => {
-      // The old day travels with the action: the context may already be the new day's.
-      dispatch({ type: 'rebase', from: todayRef.current, today: next });
-      setToday(next);
-    },
-    [dispatch],
-  );
+  function onMidnight(next: string) {
+    // The old day travels with the action: the context may already be the new day's.
+    dispatch({ type: 'rebase', from: todayRef.current, today: next });
+    setToday(next);
+  }
 
   const onDeleted = useCallback(
     (target: ForgetTarget, id: string) => {
       if (target.kind !== 'activity') store.applyChanged({ kinds: [target.kind as MemoryItemKind], upserted: [], deleted: [id], full: false });
       setVersion(store.version);
+      setPreview((p) => (p === id ? null : p));
       dispatch({ type: 'deleted', id });
     },
     [store, dispatch],
@@ -287,6 +293,11 @@ export function GraphView({
     },
     [fail],
   );
+  const switchOverview = () => {
+    setOverview((o) => (o === 'ring' ? 'constellation' : 'ring'));
+    setMonth(null);
+    onTimeFilter(null);
+  };
 
   const unlock = async () => {
     try {
@@ -304,41 +315,107 @@ export function GraphView({
   };
 
   const ctx = getCtx(today);
-  const filter = useMemo(() => ({ mask: maskOf(groups), from: time?.from ?? -ALL_TIME, to: time?.to ?? ALL_TIME }), [groups, time]);
-  const layout = layoutHud(win, keepout);
+  const top = nav.stack[nav.stack.length - 1]!;
+  const topId = top.level === 'overview' ? null : top.id;
+  // A new focus (or back to an earlier one) drops the item shown beside the fan.
+  useEffect(() => setPreview(null), [topId]);
+  const mode = top.level !== 'overview' ? 'faisceau' : overview;
+  const mask = useMemo(() => maskOf(groups), [groups]);
+  const span = mode === 'ring' ? month : time;
+  const filter = { mask, from: span?.from ?? -ALL_TIME, to: span?.to ?? ALL_TIME };
+  const roomy = size.h >= ROOMY;
+  const layout = layoutHud(size, keepout, mode !== 'constellation');
+  const showInspector = mode === 'faisceau' && nav.inspectorOpen;
+  // The views' free part of the stage: below the top bars, above the timeline, beside the side panel.
+  const topY = roomy ? layout.filters.y + layout.filters.height + 12 : layout.search.y + layout.search.height + 8;
+  const bottomY = roomy && mode === 'constellation' ? layout.timeline.y - 12 : size.h - M;
+  const side = mode === 'constellation' || (mode === 'faisceau' && !showInspector) ? null : layout.inspector;
+  const leftX = side && side.x < size.w / 2 ? side.x + side.width + M : M;
+  const rightX = side && side.x >= size.w / 2 ? side.x - M : size.w - M;
+  const area = { x: leftX, y: topY, w: Math.max(0, rightX - leftX), h: Math.max(0, bottomY - topY) };
+  const panel = { x: layout.inspector.x, y: layout.inspector.y, w: layout.inspector.width, h: layout.inspector.height };
+  const previewFocus = preview ? (ctx.focusOf(preview) ?? { level: 'node' as const, id: preview }) : undefined;
 
   return (
-    <div className="graph-view" style={HUD_VARS as CSSProperties}>
+    <div className="graph-view" ref={view} style={HUD_VARS as CSSProperties}>
       <div className="graph-drag" data-tauri-drag-region="" />
-      <div className="graph-stage-wrap" ref={stage} tabIndex={0} data-graph-stage="" aria-label={t.stage}>
-        <Suspense fallback={null}>
-          <Scene
+      <div
+        className="graph-stage-wrap"
+        ref={stage}
+        tabIndex={0}
+        data-graph-stage=""
+        data-view={mode}
+        data-focus={top.level === 'overview' ? 'overview' : top.id}
+        data-age={nav.timeAge}
+        data-nodes={store.nodeCount}
+        aria-label={t.stage}
+      >
+        {!locked && mode === 'constellation' && (
+          <Constellation
             store={store}
             version={version}
-            positions={positions}
-            nav={nav}
-            ctx={ctx}
-            filter={filter}
-            timeZone={TZ}
-            dispatch={dispatch}
-            onMidnight={onMidnight}
-            cpuArch={cpuArch}
-            forceTier={forcedTier}
-            onQuality={bench && ((q, tier) => bench.setQuality(q, tier))}
+            mask={mask}
+            time={filter}
+            size={size}
+            area={area}
+            onPick={onPick}
+            onLayout={bench && ((ms) => bench.layout(ms))}
             onFrame={bench && ((now) => bench.frame(now))}
           />
-        </Suspense>
+        )}
+        {!locked && mode === 'ring' && <Opon store={store} version={version} filter={filter} area={area} panel={panel} month={month} onMonth={setMonth} onPick={onPick} />}
+        {!locked && top.level !== 'overview' && (
+          <Faisceau
+            store={store}
+            version={version}
+            ctx={ctx}
+            focusId={top.id}
+            title={crumbLabel(top, store, today)}
+            area={area}
+            preview={preview}
+            onPreview={(id) => {
+              setPreview(id);
+              dispatch({ type: 'inspect' });
+            }}
+            onGroup={setFanGroup}
+          />
+        )}
       </div>
       {locked ? (
         <LockScreen onUnlock={unlock} />
       ) : (
         <div className="graph-hud" ref={hud} role="region" aria-label={t.hud}>
-          <Breadcrumb stack={nav.stack} store={store} today={today} dispatch={dispatch} style={place(layout.breadcrumb)} />
+          <Breadcrumb stack={nav.stack} store={store} today={today} tail={mode === 'faisceau' && fanGroup ? t.types[fanGroup] : null} dispatch={dispatch} style={place(layout.breadcrumb)} />
+          {mode !== 'faisceau' && (
+            <button type="button" className="g-btn graph-toggle" aria-pressed={mode === 'ring'} onClick={switchOverview} style={place(layout.toggle)}>
+              {t.overview}
+            </button>
+          )}
           <SearchField call={call} inputRef={search} onPick={onPick} onJump={onSearchJump} onFail={fail} style={place(layout.search)} />
-          <TypeFilter on={groups} onChange={setGroups} style={place(layout.filters)} />
-          <Timeline ctx={ctx} nav={nav} dispatch={dispatch} onFilter={onTimeFilter} onSettle={onSettle} style={place(layout.timeline)} />
-          {nav.inspectorOpen && nav.stack.length > 1 && (
-            <Inspector nav={nav} ctx={ctx} store={store} timeZone={TZ} call={call} dispatch={dispatch} onPick={onPick} refresh={inspectorTick} onDeleted={onDeleted} onFail={fail} style={place(layout.inspector)} />
+          {roomy && mode !== 'faisceau' && <TypeFilter on={groups} onChange={setGroups} style={place(layout.filters)} />}
+          {roomy && mode === 'constellation' && <Timeline ctx={ctx} nav={nav} dispatch={dispatch} onFilter={onTimeFilter} onSettle={onSettle} style={place(layout.timeline)} />}
+          {showInspector && (
+            <Inspector
+              nav={nav}
+              focus={previewFocus}
+              ctx={ctx}
+              store={store}
+              timeZone={TZ}
+              call={call}
+              dispatch={dispatch}
+              onPick={onPick}
+              refresh={inspectorTick}
+              onDeleted={onDeleted}
+              onFail={fail}
+              action={
+                preview && (
+                  <button type="button" className="gi-btn gi-btn-primary" onClick={() => onPick(preview)}>
+                    {t.fan.center}
+                  </button>
+                )
+              }
+              style={place(layout.inspector)}
+            />
           )}
           {notice && (
             <p className="graph-notice" role="status" style={{ left: layout.timeline.x, top: layout.timeline.y - 40 }}>
@@ -347,7 +424,7 @@ export function GraphView({
           )}
           {loaded && store.nodeCount === 0 && <EmptyState />}
           {/* DEV first: a production build drops the overlay's code. */}
-          {import.meta.env.DEV && bench && <BenchOverlay stats={bench} store={store} forced={forcedTier} onForce={setForcedTier} />}
+          {import.meta.env.DEV && bench && <BenchOverlay stats={bench} store={store} />}
         </div>
       )}
     </div>

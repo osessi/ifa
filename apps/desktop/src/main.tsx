@@ -36,7 +36,7 @@ const views: Record<View, () => Promise<ComponentType>> = {
   band: () => import('./band/Band').then((m) => m.Band),
   // Memory window, opened by the core once the owner has unlocked it.
   memory: () => import('./memory/MemoryView').then((m) => m.MemoryView),
-  // Aido-Hwedo, the 3D memory graph (same unlock as the memory window).
+  // Aido-Hwedo, the memory graph (same unlock as the memory window).
   graph: () =>
     import.meta.env.DEV && bench
       ? import('./graph/bench/BenchView').then((m) => () => <m.BenchView params={bench} />)

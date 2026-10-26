@@ -1,5 +1,4 @@
 import type { GraphEdge, GraphNode } from '@ifa/protocol';
-import type { Quality, Tier } from '../quality';
 import { synthGraph } from './synth';
 
 /** What `?bench=<entities>x<episodes>x<days>` asks for. */
@@ -62,7 +61,6 @@ export function benchCore(p: BenchParams, real?: Invoke): { invoke: Invoke; list
       case 'memory_graph':
         return graph((args?.params ?? {}) as Parameters<typeof graph>[0]);
       case 'graph_keepout':
-      case 'graph_cpu_arch':
         return real ? real(cmd).catch(() => null) : null;
       case 'graph_open':
         return { opened: true };
@@ -78,19 +76,18 @@ export function benchCore(p: BenchParams, real?: Invoke): { invoke: Invoke; list
   return { invoke, listen, nodes: g.nodes.length, edges: g.edges.length };
 }
 
-/** A longer gap between rendered frames is a rest of the on-demand loop, not a frame time. */
+/** A longer gap between drawn frames is a rest (the views draw only on change), not a frame time. */
 const REST_MS = 250;
 const KEPT_FRAMES = 600;
 const NOTIFY_EVERY = 30;
 
-/** Frame times over rendered frames only, the layout time and the quality, for the dev overlay. */
+/** Frame times over drawn frames only, and the layout time, for the dev overlay. */
 export class BenchStats {
   private ms: number[] = [];
   private last = -Infinity;
   private count = 0;
   layoutMs: number | null = null;
-  quality: { q: Quality; tier: Tier } | null = null;
-  /** Called every 30 rendered frames and on each layout or quality change (the overlay re-renders then). */
+  /** Called every 30 drawn frames and on each layout (the overlay re-renders then). */
   onChange: (() => void) | null = null;
 
   frame(now: number): void {
@@ -105,11 +102,6 @@ export class BenchStats {
 
   layout(ms: number): void {
     this.layoutMs = ms;
-    this.onChange?.();
-  }
-
-  setQuality(q: Quality, tier: Tier): void {
-    this.quality = { q, tier };
     this.onChange?.();
   }
 

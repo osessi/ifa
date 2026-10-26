@@ -1,7 +1,7 @@
-import { LOD, ageOf, arcOf, dayKeyOf, lodVisible, spiralPoint } from './spiral';
+import { ageOf, dayKeyOf } from './days';
 import type { GraphStore } from './store';
 
-/** What the owner looks at: the whole spiral, a week or month, a day (summary id, or a day key without one), a node. */
+/** What the owner looks at: the overview, a week or month, a day (summary id, or a day key without one), a node. */
 export type Focus =
   | { level: 'overview' }
   | { level: 'period'; id: string }
@@ -63,6 +63,7 @@ const oldest = (ctx: NavContext) => (ctx.days.length ? ageAt(ctx.days[ctx.days.l
 const isPeriod = (id: string) => (id.startsWith('month:') ? 'month' : 'week');
 /** Entities followed one after another keep only the last ones in the breadcrumb. */
 const ENTITY_TAIL = 2;
+const OLD_DAYS = 182;
 
 /** Distance from the cursor to a span (0 inside it). */
 function gap(age: number, span: [number, number] | null): number {
@@ -155,8 +156,8 @@ function zoomIn(s: NavState, ctx: NavContext): NavState {
     const day = ctx.focusOf(k)!;
     const age = ageAt(k, ctx);
     const week = ctx.parentOf(day.id);
-    // Old rings show months from the overview, not weeks: land on what is on screen.
-    const month = week && !lodVisible(LOD.WEEK, age, Infinity) ? ctx.parentOf(week.id) : null;
+    // Beyond half a year, a period is its month rather than its week.
+    const month = week && age > OLD_DAYS ? ctx.parentOf(week.id) : null;
     return focus({ ...s, timeAge: age }, month ?? week ?? day, ctx);
   }
   if (f.level === 'node') return s;
@@ -233,24 +234,6 @@ export function navReduce(s: NavState, a: NavAction, ctx: NavContext): NavState 
     case 'rebase':
       return { ...s, timeAge: Math.max(0, s.timeAge + ageOf(a.from, a.today)) };
   }
-}
-
-type V3 = [number, number, number];
-export const FOCUS_DISTANCE = { period: 40, day: 14, node: 6 } as const;
-/** Overview distance per unit of spiral radius (fits the disc in a 50° field of view). */
-const OVERVIEW_K = 2.2;
-const MIN_OVERVIEW = 45;
-const OVERVIEW_SLIDE = 0.5;
-
-/** Where the camera looks and from how far: the focus, or (overview) the arm at the time cursor. */
-export function cameraTarget(s: NavState, positions: { of(id: string): V3 | null; radius: number }): { target: V3; distance: number } {
-  const f = top(s);
-  const p = f.level === 'overview' ? null : positions.of(f.id);
-  if (f.level !== 'overview' && p) return { target: p, distance: FOCUS_DISTANCE[f.level] };
-  const out = new Float32Array(3);
-  spiralPoint(arcOf(s.timeAge), out, 0);
-  // Halfway to the cursor's place on the arm: it slides with time while the whole disc stays in view.
-  return { target: [out[0]! * OVERVIEW_SLIDE, 0, out[2]! * OVERVIEW_SLIDE], distance: Math.max(MIN_OVERVIEW, OVERVIEW_K * positions.radius) };
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
