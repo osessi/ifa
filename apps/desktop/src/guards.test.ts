@@ -69,6 +69,9 @@ const MODULES = [
   ]),
   ...['dictation', 'meetings', 'files', 'calls'].map((m) => `apps/brain/src/${m}`),
   'apps/desktop/src/meetings',
+  ...['icons', 'updates', 'vitals'].flatMap((m) => [`apps/desktop/src-tauri/src/${m}.rs`, `apps/desktop/src-tauri/src/${m}`]),
+  'crates/ifa-platform/src/vitals.rs',
+  'crates/ifa-screen/src/banners.rs',
 ];
 
 const OUTPUT_CALL = new RegExp(
@@ -83,10 +86,13 @@ const OUTPUT_CALL = new RegExp(
 const SENSITIVE_NAMES = [
   'text', 'texts', 'transcript', 'transcripts', 'clip', 'clipboard', 'snippet', 'snippets',
   'utterance', 'words', 'content', 'contents', 'caller', 'body', 'snapshot', 'saved', 'rules',
-  'cue', 'dictated', 'phrase', 'samples', 'payload', 'banner',
+  'cue', 'dictated', 'phrase', 'samples', 'payload', 'banner', 'path', 'paths', 'name', 'folder',
 ];
-// A sensitive binding, unless only its length is used.
-const SENSITIVE = new RegExp(String.raw`\b(?:${SENSITIVE_NAMES.join('|')})\b(?!\.len\(\)|\.length\b|\.is_empty\(\))`);
+// A sensitive binding, unless only its length is used. A `.name` field or method is an error's,
+// an enum's or a type's name, not a person's or a file's.
+const SENSITIVE = new RegExp(
+  String.raw`\b(?:${SENSITIVE_NAMES.map((n) => (n === 'name' ? String.raw`(?<!\.)name` : n)).join('|')})\b(?!\.len\(\)|\.length\b|\.is_empty\(\))`,
+);
 
 /** Arguments of the call opening just before `from`, up to its matching parenthesis. */
 function callArgs(src: string, from: number): string {
