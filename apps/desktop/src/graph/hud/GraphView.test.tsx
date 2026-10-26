@@ -370,6 +370,28 @@ describe('GraphView', () => {
       await waitFor(() => expect(screen.queryByRole('button', { name: 'Awa, Personnes' })).toBeNull());
     });
 
+    it('ask_ifa_sends_the_id_once_per_click_from_ring_and_fan', async () => {
+      const asked = vi.fn(() => 'turn-1');
+      const core = linked({ agent_ask_about: asked });
+      render(<GraphView invoke={core.invoke} listen={core.listen} />);
+      await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
+      fireEvent.click(screen.getByRole('button', { name: 'Aperçu des données' }));
+      fireEvent.focus(screen.getByRole('button', { name: 'Awa, Personnes' }));
+      // Shown, never sent on its own.
+      const card = screen.getByRole('complementary', { name: 'Élément survolé' });
+      expect(asked).not.toHaveBeenCalled();
+      fireEvent.click(within(card).getByRole('button', { name: 'Demander à Ifa' }));
+      expect(asked).toHaveBeenCalledTimes(1);
+      // Only the id crosses: the brain reads the label itself.
+      expect(asked).toHaveBeenLastCalledWith({ id: 'entity:awa' });
+      // The fan's side panel has it too.
+      fireEvent.click(within(card).getByRole('button', { name: 'Voir ses liens' }));
+      await waitFor(() => expect(scene().dataset.view).toBe('faisceau'));
+      fireEvent.click(await within(screen.getByRole('complementary', { name: 'Ce qui s’est passé' })).findByRole('button', { name: 'Demander à Ifa' }));
+      expect(asked).toHaveBeenCalledTimes(2);
+      expect(asked).toHaveBeenLastCalledWith({ id: 'entity:awa' });
+    });
+
     it('category_chip_filters_the_hubs', async () => {
       const core = linked();
       render(<GraphView invoke={core.invoke} listen={core.listen} />);

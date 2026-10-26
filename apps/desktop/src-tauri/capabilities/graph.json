@@ -24,6 +24,7 @@
     "allow-memory-keepalive",
     "allow-graph-keepout",
     "allow-graph-focus-take",
-    "allow-graph-open"
+    "allow-graph-open",
+    "allow-agent-ask-about"
   ]
 }

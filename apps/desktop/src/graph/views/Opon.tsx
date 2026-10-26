@@ -36,6 +36,8 @@ export interface OponProps {
   month: MonthFilter;
   onMonth: (m: MonthFilter) => void;
   onPick: (id: string) => void;
+  /** « Demander à Ifa » about the bead. */
+  onAsk: (id: string) => void;
   /** « Oublier… »: the window confirms, then forgets. */
   onForget: (target: ForgetTarget, id: string) => void;
 }
@@ -240,6 +242,9 @@ export function Opon(p: OponProps) {
           )}
           <button type="button" className="g-btn g-btn-primary go-open" onClick={() => p.onPick(store.node(sel.slot).id)}>
             {t.ring.open}
+          </button>
+          <button type="button" className="g-btn" onClick={() => p.onAsk(store.node(sel.slot).id)}>
+            {t.ask.button}
           </button>
           {selTarget && (
             <div className="go-forget">

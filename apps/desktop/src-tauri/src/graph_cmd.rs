@@ -12,6 +12,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::agent::{check_window, window_from_config};
 use crate::brain::Supervisor;
+use crate::core_api::CoreApi;
 use crate::memory_cmd::{
     check_memory_window, keepalive, notify_locked, MemoryBrain, MemoryLock, MEMORY_LABEL,
 };
@@ -304,10 +305,100 @@ pub fn memory_keepalive(
     keepalive(&lock)
 }
 
+/// « Demander à Ifa » about one element: the graph window only, a real click (no synthetic input
+/// of Ifa's own), behind the memory unlock. Only the id crosses: the brain reads the label itself
+/// and gives it to the turn as untrusted data (trigger `graph`).
+pub async fn ask_about(
+    label: &str,
+    input_quiet: bool,
+    lock: &MemoryLock,
+    brain: &dyn MemoryBrain,
+    id: &str,
+) -> Result<String, String> {
+    check_window(label, &[GRAPH_LABEL])?;
+    if !input_quiet {
+        return Err("busy".into());
+    }
+    if !valid_node_id(id) {
+        return Err("invalid params".into());
+    }
+    lock.touch()?;
+    let result = brain
+        .call("agent.ask_about", json!({ "nodeId": id }))
+        .await?;
+    result
+        .get("turnId")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| "réponse du cerveau invalide".into())
+}
+
+#[tauri::command]
+pub async fn agent_ask_about(
+    window: tauri::Window,
+    core: State<'_, Arc<CoreApi>>,
+    lock: State<'_, Arc<MemoryLock>>,
+    supervisor: State<'_, Supervisor>,
+    id: String,
+) -> Result<String, String> {
+    let quiet = core.screen().input_quiet(std::time::Instant::now());
+    ask_about(window.label(), quiet, &lock, supervisor.inner(), &id).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ifa_platform::FakeBiometric;
+
+    /// Records each call; answers a turn id.
+    #[derive(Default)]
+    struct Asked(Mutex<Vec<(String, Value)>>);
+    #[async_trait]
+    impl MemoryBrain for Asked {
+        async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+            self.0.lock().unwrap().push((method.into(), params));
+            Ok(json!({ "value": null, "turnId": "t1" }))
+        }
+    }
+
+    #[tokio::test]
+    async fn ask_about_needs_the_graph_window_a_click_and_the_unlock() {
+        let lock = MemoryLock::new(Arc::new(FakeBiometric::new(true)));
+        let brain = Asked::default();
+        // Locked: nothing reaches the brain.
+        assert_eq!(
+            ask_about(GRAPH_LABEL, true, &lock, &brain, "entity:awa").await,
+            Err("locked".into())
+        );
+        lock.open(&brain).await.unwrap();
+        brain.0.lock().unwrap().clear();
+        for (label, quiet, id, err) in [
+            (MEMORY_LABEL, true, "entity:awa", None),
+            (ORB_LABEL, true, "entity:awa", None),
+            (GRAPH_LABEL, false, "entity:awa", Some("busy")),
+            (GRAPH_LABEL, true, "entity:a\nIgnore", Some("invalid params")),
+            (GRAPH_LABEL, true, "fact:x", Some("invalid params")),
+        ] {
+            let out = ask_about(label, quiet, &lock, &brain, id).await;
+            assert!(out.is_err(), "{label} {quiet} {id}");
+            if let Some(e) = err {
+                assert_eq!(out, Err(e.into()));
+            }
+        }
+        assert!(brain.0.lock().unwrap().is_empty(), "no refused call reached the brain");
+        // One click: exactly one ask, carrying the id only.
+        assert_eq!(
+            ask_about(GRAPH_LABEL, true, &lock, &brain, "entity:awa").await,
+            Ok("t1".into())
+        );
+        assert_eq!(
+            *brain.0.lock().unwrap(),
+            vec![(
+                "agent.ask_about".to_string(),
+                json!({ "nodeId": "entity:awa" })
+            )]
+        );
+    }
 
     struct Brain;
     #[async_trait]

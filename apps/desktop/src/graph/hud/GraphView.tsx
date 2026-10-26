@@ -295,6 +295,8 @@ export function GraphView({
     },
     [fail],
   );
+  // « Demander à Ifa »: the id only, on the owner's click; the core and the brain do the rest (the label is untrusted).
+  const askIfa = (id: string) => void invoke('agent_ask_about', { id }).catch(() => setNotice(t.ask.failed));
   const switchOverview = () => {
     setOverview((o) => (o === 'ring' ? 'constellation' : 'ring'));
     setMonth(null);
@@ -343,6 +345,8 @@ export function GraphView({
   const rightX = side && side.x >= size.w / 2 ? side.x - M : size.w - M;
   const area = { x: leftX, y: topY, w: Math.max(0, rightX - leftX), h: Math.max(0, bottomY - topY) };
   const panel = { x: layout.inspector.x, y: layout.inspector.y, w: layout.inspector.width, h: layout.inspector.height };
+  // A day without its summary has no memory node to ask about.
+  const askId = [preview, topId].find((id) => id && /^(entity|episode|summary):/.test(id)) ?? null;
   const previewFocus = preview ? (ctx.focusOf(preview) ?? { level: 'node' as const, id: preview }) : undefined;
 
   return (
@@ -382,6 +386,7 @@ export function GraphView({
             month={month}
             onMonth={setMonth}
             onPick={onPick}
+            onAsk={askIfa}
             onForget={(target, id) => setForget({ target, id })}
           />
         )}
@@ -429,11 +434,18 @@ export function GraphView({
               onDeleted={onDeleted}
               onFail={fail}
               action={
-                preview && (
-                  <button type="button" className="gi-btn gi-btn-primary" onClick={() => onPick(preview)}>
-                    {t.fan.center}
-                  </button>
-                )
+                <>
+                  {askId && (
+                    <button type="button" className="gi-btn" onClick={() => askIfa(askId)}>
+                      {t.ask.button}
+                    </button>
+                  )}
+                  {preview && (
+                    <button type="button" className="gi-btn gi-btn-primary" onClick={() => onPick(preview)}>
+                      {t.fan.center}
+                    </button>
+                  )}
+                </>
               }
               style={place(layout.inspector)}
             />

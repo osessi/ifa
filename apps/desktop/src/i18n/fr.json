@@ -1797,6 +1797,10 @@
     "stage": "Votre mémoire, par catégories. Flèches : avancer dans le temps. F6 : passer aux commandes.",
     "you": "Vous",
     "overview": "Aperçu des données",
+    "ask": {
+      "button": "Demander à Ifa",
+      "failed": "Ifa n’a pas reçu la question. Réessayez."
+    },
     "hubLabel": "{group} : {name}, {n} en tout",
     "hubEmpty": "{group} : rien pour l’instant",
     "hubHint": "Flèches pour parcourir ses éléments, Entrée pour ouvrir",
