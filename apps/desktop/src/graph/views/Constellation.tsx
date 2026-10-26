@@ -38,12 +38,15 @@ export interface ConstellationProps {
 
 /**
  * C, the constellation: dots and lines on one canvas (thousands stay smooth, drawn only when something changes),
- * the owner, the hubs and the hovered label in the DOM (buttons for the keyboard and VoiceOver).
+ * the owner, the hubs, the hovered ring and label in the DOM (buttons for the keyboard and VoiceOver; the arrows
+ * walk a focused hub's dots, Enter opens the one shown).
  */
 export function Constellation(p: ConstellationProps) {
   const { store, version, mask, time, size, area } = p;
   const canvas = useRef<HTMLCanvasElement>(null);
   const [hovered, setHovered] = useState<number | null>(null);
+  /** The dot the keyboard walked to inside a focused hub. */
+  const [walk, setWalk] = useState<{ hub: number; slot: number; i: number; n: number } | null>(null);
   const bench = useRef(p);
   bench.current = p;
   const layout = useMemo(() => {
@@ -62,8 +65,11 @@ export function Constellation(p: ConstellationProps) {
     const g = c?.getContext('2d');
     if (!c || !g) return;
     const dpr = Math.min(2, globalThis.devicePixelRatio || 1);
-    c.width = Math.round(size.w * dpr);
-    c.height = Math.round(size.h * dpr);
+    // Reassigning the size reallocates the backing store: only when it changed.
+    const w = Math.round(size.w * dpr);
+    const h = Math.round(size.h * dpr);
+    if (c.width !== w) c.width = w;
+    if (c.height !== h) c.height = h;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, size.w, size.h);
     const { xy, hubOf, hubs, members, cross, radius } = layout;
@@ -130,23 +136,25 @@ export function Constellation(p: ConstellationProps) {
       }
     });
 
-    if (hovered !== null && hubOf[hovered] !== -1) {
-      g.globalAlpha = 1;
-      g.strokeStyle = THEME.brass.light;
-      g.lineWidth = 1.5;
-      g.beginPath();
-      g.arc(xy[2 * hovered]!, xy[2 * hovered + 1]!, radius[hovered]! + 3, 0, 2 * Math.PI);
-      g.stroke();
-    }
     g.globalAlpha = 1;
     bench.current.onFrame?.(performance.now());
-  }, [layout, time.from, time.to, hovered, size.w, size.h]);
+    // The hover ring is DOM: moving the pointer never redraws the canvas.
+  }, [layout, time.from, time.to, size.w, size.h]);
 
   const at = (e: { clientX: number; clientY: number; currentTarget: Element }) => {
     const r = e.currentTarget.getBoundingClientRect();
     return hitConstellation(layout, e.clientX - r.left, e.clientY - r.top, visible);
   };
-  const hov = hovered === null || layout.hubOf[hovered] === -1 ? null : hovered;
+  // A new layout or period renumbers what the walk pointed at.
+  useEffect(() => setWalk(null), [layout, time.from, time.to]);
+  const shown = walk?.slot ?? hovered;
+  const hov = shown === null || layout.hubOf[shown] === -1 ? null : shown;
+  const step = (hub: number, dir: 1 | -1) => {
+    const mine = layout.members[hub]!.filter(visible);
+    if (!mine.length) return;
+    const i = walk?.hub === hub ? (walk.i + dir + mine.length) % mine.length : dir === 1 ? 0 : mine.length - 1;
+    setWalk({ hub, slot: mine[i]!, i, n: mine.length });
+  };
 
   return (
     <div className="gc-view">
@@ -166,7 +174,7 @@ export function Constellation(p: ConstellationProps) {
         <span className="g-orb g-orb-brass" />
         <span className="gc-core-label">{t.you}</span>
       </div>
-      {layout.hubs.map((h) => {
+      {layout.hubs.map((h, hub) => {
         const lead = h.lead === null ? null : store.node(h.lead);
         const name = lead ? labelText(lead, thisYear) : t.types[h.group];
         const c = THEME.groups[h.group];
@@ -178,7 +186,21 @@ export function Constellation(p: ConstellationProps) {
             style={{ left: h.x, top: h.y, '--c': c.color, '--deep': c.deep } as CSSProperties}
             disabled={!lead}
             aria-label={lead ? fmt(t.hubLabel, { group: t.types[h.group], name, n: h.count }) : fmt(t.hubEmpty, { group: t.types[h.group] })}
-            onClick={() => lead && p.onPick(lead.id)}
+            aria-describedby={lead ? 'gc-hub-hint' : undefined}
+            onClick={() => {
+              if (walk?.hub === hub) p.onPick(store.node(walk.slot).id);
+              else if (lead) p.onPick(lead.id);
+            }}
+            onBlur={() => setWalk(null)}
+            onKeyDown={(e) => {
+              const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+              if (dir) step(hub, dir);
+              else if (e.key === 'Escape' && walk) setWalk(null);
+              else return;
+              // The arrows and Esc stay with the hub (the window maps them to the time cursor and back).
+              e.preventDefault();
+              e.stopPropagation();
+            }}
           >
             <span className="g-orb" aria-hidden="true" />
             <span className="gc-hub-name plain" dir="auto" aria-hidden="true">
@@ -187,6 +209,19 @@ export function Constellation(p: ConstellationProps) {
           </button>
         );
       })}
+      <span id="gc-hub-hint" className="visually-hidden">
+        {t.hubHint}
+      </span>
+      <p className="visually-hidden" role="status">
+        {walk && fmt(t.hubStep, { name: labelText(store.node(walk.slot), thisYear), i: walk.i + 1, n: walk.n })}
+      </p>
+      {hov !== null && (
+        <span
+          className="gc-ring"
+          style={{ left: layout.xy[2 * hov], top: layout.xy[2 * hov + 1], width: 2 * layout.radius[hov]! + 6, height: 2 * layout.radius[hov]! + 6 }}
+          aria-hidden="true"
+        />
+      )}
       {hov !== null && (
         <span className="gc-tip plain" dir="auto" style={{ left: layout.xy[2 * hov], top: layout.xy[2 * hov + 1]! - layout.radius[hov]! - 6 }} role="tooltip">
           {labelText(store.node(hov), thisYear)}

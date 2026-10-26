@@ -46,6 +46,8 @@ export function Timeline(p: {
   ctx: NavContext;
   nav: NavState;
   dispatch: (a: NavAction) => void;
+  /** The window's time filter: the selection shown is read from it, so it survives a trip to the fan. */
+  filter: TimeFilter;
   onFilter: (f: TimeFilter) => void;
   onSettle: (range: { from: number; to: number }) => void;
   style?: CSSProperties;
@@ -130,7 +132,10 @@ export function Timeline(p: {
     bins[i]! += Math.max(1, ctx.childrenOf(ctx.focusOf(k)?.id ?? k).length);
   }
   const most = Math.max(1, ...bins);
-  const selFrac = sel && [frac(Math.min(...sel)), frac(Math.max(...sel))];
+  // Ages back from the filter's local midnights (`filterOf` in reverse); a replay's filter is not a selection.
+  const todayDay = toDay(localDay(today).from);
+  const shown = p.filter && !replaying ? [Math.round(todayDay - p.filter.to) + 1, Math.round(todayDay - p.filter.from)] : null;
+  const selFrac = shown && [frac(Math.min(...shown)), frac(Math.max(...shown))];
   const lit = (i: number) => (selFrac ? (i + 1) / BINS > selFrac[0]! && i / BINS < selFrac[1]! : i / BINS < frac(RECENT));
 
   return (
@@ -175,7 +180,7 @@ export function Timeline(p: {
           <span>{agoText(oldest)}</span>
         </div>
       </div>
-      {sel && (
+      {shown && (
         <button
           type="button"
           className="gl-btn"

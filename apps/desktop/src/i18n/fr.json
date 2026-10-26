@@ -1799,6 +1799,8 @@
     "overview": "Aperçu des données",
     "hubLabel": "{group} : {name}, {n} en tout",
     "hubEmpty": "{group} : rien pour l’instant",
+    "hubHint": "Flèches pour parcourir ses éléments, Entrée pour ouvrir",
+    "hubStep": "{name}, {i} sur {n}",
     "ring": {
       "label": "Éléments de l’anneau",
       "center": "au centre",

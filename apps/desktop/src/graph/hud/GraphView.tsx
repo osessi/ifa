@@ -319,6 +319,13 @@ export function GraphView({
   const topId = top.level === 'overview' ? null : top.id;
   // A new focus (or back to an earlier one) drops the item shown beside the fan.
   useEffect(() => setPreview(null), [topId]);
+  // The control that opened or left a view unmounts with it: the keyboard lands on the stage, not on <body>.
+  const firstView = useRef(true);
+  useEffect(() => {
+    if (firstView.current) return void (firstView.current = false);
+    const a = document.activeElement;
+    if (!a || a === document.body) stage.current?.focus({ preventScroll: true });
+  }, [topId, overview]);
   const mode = top.level !== 'overview' ? 'faisceau' : overview;
   const mask = useMemo(() => maskOf(groups), [groups]);
   const span = mode === 'ring' ? month : time;
@@ -393,7 +400,7 @@ export function GraphView({
           )}
           <SearchField call={call} inputRef={search} onPick={onPick} onJump={onSearchJump} onFail={fail} style={place(layout.search)} />
           {roomy && mode !== 'faisceau' && <TypeFilter on={groups} onChange={setGroups} style={place(layout.filters)} />}
-          {roomy && mode === 'constellation' && <Timeline ctx={ctx} nav={nav} dispatch={dispatch} onFilter={onTimeFilter} onSettle={onSettle} style={place(layout.timeline)} />}
+          {roomy && mode === 'constellation' && <Timeline ctx={ctx} nav={nav} dispatch={dispatch} filter={time} onFilter={onTimeFilter} onSettle={onSettle} style={place(layout.timeline)} />}
           {showInspector && (
             <Inspector
               nav={nav}

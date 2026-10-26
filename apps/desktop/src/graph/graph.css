@@ -779,6 +779,15 @@
   font-weight: 500;
 }
 
+.gc-ring {
+  position: absolute;
+  box-sizing: border-box;
+  transform: translate(-50%, -50%);
+  border: 1.5px solid var(--graph-brass-light);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
 .gc-tip {
   position: absolute;
   max-width: 260px;

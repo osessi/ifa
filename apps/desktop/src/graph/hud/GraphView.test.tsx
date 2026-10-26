@@ -67,8 +67,6 @@ function fakeCore(items: GraphNode[], extra: Record<string, Handler> = {}) {
       case 'graph_focus_take':
       case 'graph_keepout':
         return null;
-      case 'graph_cpu_arch':
-        return 'x86_64';
       default:
         return null;
     }
@@ -312,6 +310,43 @@ describe('GraphView', () => {
       fireEvent.keyDown(window, { key: 'Escape' });
       fireEvent.keyDown(window, { key: 'Escape' });
       await waitFor(() => expect(scene().dataset.view).toBe('ring'));
+    });
+
+    it('timeline_selection_survives_the_fan_and_clears', async () => {
+      const core = linked();
+      render(<GraphView invoke={core.invoke} listen={core.listen} />);
+      await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
+      const track = screen.getByRole('slider', { name: 'Ligne du temps' });
+      fireEvent.pointerDown(track, { clientX: 0, pointerId: 1 });
+      fireEvent.pointerMove(track, { clientX: 50, pointerId: 1 });
+      fireEvent.pointerUp(track, { clientX: 50, pointerId: 1 });
+      expect(screen.getByRole('button', { name: 'Toute la période' })).toBeTruthy();
+      // Out to the fan and back: the timeline remounts, the period is still applied and still clearable.
+      const hub = screen.getByRole('button', { name: /^Personnes.*Awa/ });
+      hub.focus();
+      fireEvent.click(hub);
+      await waitFor(() => expect(scene().dataset.view).toBe('faisceau'));
+      // The hub unmounted with the view: the keyboard lands on the stage.
+      expect(document.activeElement).toBe(scene());
+      fireEvent.click(screen.getByRole('button', { name: 'Revenir en arrière' }));
+      await waitFor(() => expect(scene().dataset.view).toBe('constellation'));
+      fireEvent.click(screen.getByRole('button', { name: 'Toute la période' }));
+      expect(screen.queryByRole('button', { name: 'Toute la période' })).toBeNull();
+    });
+
+    it('arrows_walk_a_hub_dots_and_open_one', async () => {
+      const koffi: GraphNode = { ...awa, id: 'entity:koffi', label: 'Koffi', importance: 0.3 };
+      const core = fakeCore([awa, koffi, call]);
+      render(<GraphView invoke={core.invoke} listen={core.listen} />);
+      await waitFor(() => expect(scene().dataset.nodes).toBe('3'));
+      const hub = screen.getByRole('button', { name: /^Personnes.*Awa, 2 en tout/ });
+      const ages = scene().dataset.age;
+      fireEvent.keyDown(hub, { key: 'ArrowRight' });
+      expect(screen.getByRole('status').textContent).toBe('Koffi, 1 sur 1');
+      // The arrow stayed with the hub: the time cursor did not move.
+      expect(scene().dataset.age).toBe(ages);
+      fireEvent.click(hub);
+      await waitFor(() => expect(scene().dataset.focus).toBe('entity:koffi'));
     });
 
     it('category_chip_filters_the_hubs', async () => {
