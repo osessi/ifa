@@ -8,9 +8,11 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 const MODELS_JSON: &str = "../../scripts/models.json";
+const CARGO_LOCK: &str = "../../Cargo.lock";
 
 fn main() {
     println!("cargo:rerun-if-changed={MODELS_JSON}");
+    println!("cargo:rerun-if-changed={CARGO_LOCK}");
     println!("cargo:rerun-if-changed=sherpa_guard.rs");
     println!("cargo:rerun-if-env-changed=SHERPA_ONNX_ARCHIVE_DIR");
     println!("cargo:rerun-if-env-changed=SHERPA_ONNX_LIB_DIR");
@@ -37,6 +39,12 @@ fn main() {
         pin["file"].as_str().unwrap(),
         pin["sha256"].as_str().unwrap(),
     );
+    let lock = std::fs::read_to_string(CARGO_LOCK).expect("Cargo.lock");
+    let locked = sherpa_guard::locked_version(&lock, "sherpa-onnx-sys")
+        .expect("Cargo.lock: sherpa-onnx-sys");
+    if let Err(e) = sherpa_guard::pin_matches_version(file, &locked) {
+        panic!("{e}");
+    }
     let var = |k| env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let lib_dir = var("SHERPA_ONNX_LIB_DIR");
     let archive_dir = var("SHERPA_ONNX_ARCHIVE_DIR");
@@ -49,10 +57,13 @@ fn main() {
     let build_dir = out.ancestors().nth(2).unwrap_or(Path::new("."));
     let target_dir = env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
     let caches = sherpa_guard::cache_roots(build_dir, target_dir.as_deref());
-    let stem = file.strip_suffix(".tar.bz2").unwrap_or(file);
-    for cache in &caches {
-        let stamp = cache.join(stem).join(sherpa_guard::STAMP);
-        println!("cargo:rerun-if-changed={}", stamp.display());
+    let root = sherpa_guard::prebuilt_root(build_dir, target_dir.as_deref());
+    if let Some(root) = &root {
+        let stem = file.strip_suffix(".tar.bz2").unwrap_or(file);
+        println!(
+            "cargo:rerun-if-changed={}",
+            root.join(stem).join(sherpa_guard::STAMP).display()
+        );
     }
     if let Err(e) = sherpa_guard::check(
         file,
@@ -60,6 +71,7 @@ fn main() {
         lib_dir.as_deref(),
         archive_dir.as_deref(),
         &caches,
+        root.as_deref(),
     ) {
         panic!("{e}");
     }

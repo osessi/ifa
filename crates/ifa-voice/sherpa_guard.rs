@@ -43,14 +43,51 @@ pub fn cache_roots(build_dir: &Path, target_dir: Option<&Path>) -> Vec<PathBuf> 
         .collect()
 }
 
+/// The prebuilt cache sherpa-onnx-sys itself uses when it has to resolve one: `CARGO_TARGET_DIR`,
+/// else the first ancestor named `target` (its `target_dir_from_out_dir`; both build scripts share
+/// the ancestors above `build/`). `None` when it would fall back to its own `OUT_DIR`, whose hash
+/// we cannot know.
+pub fn prebuilt_root(build_dir: &Path, target_dir: Option<&Path>) -> Option<PathBuf> {
+    target_dir
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            build_dir
+                .ancestors()
+                .find(|p| p.file_name().is_some_and(|n| n == "target"))
+                .map(Path::to_path_buf)
+        })
+        .map(|t| t.join("sherpa-onnx-prebuilt"))
+}
+
+/// The version of `name` in a `Cargo.lock`.
+pub fn locked_version(lock: &str, name: &str) -> Option<String> {
+    let mut lines = lock.lines();
+    lines.find(|l| l.trim() == format!("name = \"{name}\""))?;
+    let v = lines.next()?.trim().strip_prefix("version = \"")?;
+    Some(v.trim_end_matches('"').to_string())
+}
+
+/// sherpa-onnx-sys looks for `sherpa-onnx-v<its version>-…`: a pin for another version would be
+/// checked while the crate downloads its own archive next to it.
+pub fn pin_matches_version(file: &str, version: &str) -> Result<(), String> {
+    if file.starts_with(&format!("sherpa-onnx-v{version}-")) {
+        Ok(())
+    } else {
+        Err(format!(
+            "scripts/models.json pins {file}, but Cargo.lock has sherpa-onnx-sys {version}: update the pin"
+        ))
+    }
+}
+
 /// `Ok` when the libraries sherpa-onnx-sys will link come from the pinned archive:
 /// - `SHERPA_ONNX_LIB_DIR` whose parent holds a stamp equal to the pin (it never downloads), or
 /// - `SHERPA_ONNX_ARCHIVE_DIR` holding the archive with the pinned hash, and every existing
 ///   prebuilt cache holding that same archive (a cache filled by an unchecked download is reused
 ///   by sherpa-onnx-sys without looking at the archive dir), or
-/// - neither variable, and every prebuilt cache (at least one) holding `<stem>/lib` with the
-///   matching stamp: what `fetch-models.mjs --sherpa-libs` extracts into
-///   `<target>/sherpa-onnx-prebuilt`, which sherpa-onnx-sys then reuses without downloading.
+/// - neither variable, and the cache sherpa-onnx-sys will use (`root`, see `prebuilt_root`)
+///   holding `<stem>/lib` with the matching stamp: what `fetch-models.mjs --sherpa-libs` extracts
+///   into `<target>/sherpa-onnx-prebuilt`, and exactly the folder sherpa-onnx-sys then links
+///   without downloading.
 ///
 /// Anything else, debug builds included, is refused.
 pub fn check(
@@ -59,20 +96,19 @@ pub fn check(
     lib_dir: Option<&Path>,
     archive_dir: Option<&Path>,
     caches: &[PathBuf],
+    root: Option<&Path>,
 ) -> Result<(), String> {
     if let Some(lib) = lib_dir {
         return stamped(lib, file, sha256);
     }
     let Some(dir) = archive_dir else {
-        if caches.is_empty() {
+        let Some(root) = root else {
             return Err(format!(
                 "sherpa-onnx would download its libraries unchecked; {HOW}"
             ));
-        }
+        };
         let stem = file.strip_suffix(".tar.bz2").unwrap_or(file);
-        return caches
-            .iter()
-            .try_for_each(|cache| stamped(&cache.join(stem).join("lib"), file, sha256));
+        return stamped(&root.join(stem).join("lib"), file, sha256);
     };
     let archive = dir.join(file);
     if sha256_hex(&archive)? != sha256 {
