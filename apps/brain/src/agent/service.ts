@@ -113,6 +113,8 @@ export interface AskParams {
   conversationId?: string;
   /** The text carries external data from this source (`agent.ask_about`): the turn starts tainted. */
   untrustedSource?: string;
+  /** The text carries local-only data: the turn never reaches an online model. */
+  localOnly?: boolean;
 }
 
 /** An automation's turn (`AutomationRunner`). */
@@ -663,6 +665,7 @@ export class AgentService {
           trigger: p.trigger,
           ...(p.conversationId !== undefined ? { conversationId: p.conversationId } : {}),
           ...(p.untrustedSource !== undefined ? { untrustedSource: p.untrustedSource } : {}),
+          ...(p.localOnly ? { localOnly: true } : {}),
           signal,
         },
         this.loopDeps(turn),

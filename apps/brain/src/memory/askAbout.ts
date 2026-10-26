@@ -10,12 +10,19 @@ const LABEL_MAX = 200;
  * from an email, a page or a message, wrapped as untrusted memory data. The turn's trigger is `graph`, not an
  * owner's words: it starts tainted, its side effects and screen actions wait for the owner's confirmation.
  */
-export function askAboutTurn(node: Pick<GraphNode, 'kind' | 'label'>): { text: string; trigger: 'graph'; untrustedSource: 'memory' } {
+export function askAboutTurn(node: Pick<GraphNode, 'kind' | 'label' | 'localOnly'>): {
+  text: string;
+  trigger: 'graph';
+  untrustedSource: 'memory';
+  /** A local-only element keeps the turn on local models (refused when there is none). */
+  localOnly: boolean;
+} {
   const head = node.kind === 'entity' ? ASK_ABOUT_FR.entity : ASK_ABOUT_FR.moment;
   const label = Array.from(node.label).slice(0, LABEL_MAX).join('');
   return {
     text: `${head}\n${wrapUntrusted({ source: 'memory', content: JSON.stringify({ label }) }).text}`,
     trigger: 'graph',
     untrustedSource: 'memory',
+    localOnly: node.localOnly,
   };
 }

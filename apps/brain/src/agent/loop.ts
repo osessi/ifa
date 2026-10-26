@@ -127,6 +127,8 @@ export interface Turn {
   needsVision?: boolean;
   /** The text carries external data from this source (an event automation's event): the turn starts tainted. */
   untrustedSource?: string;
+  /** The text carries local-only data (a memory element from a « local » source): no online model, no egress. */
+  localOnly?: boolean;
   /** An automation's run (`schedule` turns): its screen sessions ask the core for its standing grant. */
   automation?: AutomationRun;
 }
@@ -238,6 +240,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   // Contamination et données locales du reste de la conversation : reprises par ce tour.
   const taint = TurnTaint.fromHistory(conv.history, loadLocalOnlySources(db));
   if (turn.untrustedSource !== undefined) taint.absorb({ output: 'untrusted', source: turn.untrustedSource });
+  if (turn.localOnly) taint.markLocalOnly();
   const history = conv.history.map((s) => s.message);
   const timeZone = deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const baseUserContent = userMessageFr(turn.text, now(), timeZone);
