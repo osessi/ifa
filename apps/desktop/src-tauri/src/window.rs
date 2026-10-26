@@ -41,9 +41,9 @@ pub struct CrownItem {
     pub label_above: bool,
 }
 
-/// The four buttons in their fixed order: talk, today, settings, memory (clockwise from the top
-/// when there is room all round).
-pub type CrownLayout = [CrownItem; 4];
+/// The five buttons in their fixed order: talk, today, settings, memory, meeting recording
+/// (clockwise from the top when there is room all round).
+pub type CrownLayout = [CrownItem; 5];
 
 fn crown_item(angle_deg: f64, r: f64) -> CrownItem {
     let a = angle_deg.to_radians();
@@ -70,7 +70,7 @@ fn crown_box(it: &CrownItem) -> (f64, f64, f64, f64) {
 
 /// Where the crown's buttons go for an orb centred at `centre` on a screen whose visible area is
 /// `visible` (logical points): the cross when there is room all round, else a half ring, then a
-/// tighter quarter ring, turned toward the free side, so all four stay on screen.
+/// tighter quarter ring, turned toward the free side, so all five stay on screen.
 pub fn crown_layout(centre: (f64, f64), visible: Rect) -> CrownLayout {
     let (cx, cy) = centre;
     let (vx0, vy0) = (f64::from(visible.x), f64::from(visible.y));
@@ -88,19 +88,19 @@ pub fn crown_layout(centre: (f64, f64), visible: Rect) -> CrownLayout {
         })
     };
     let ring =
-        |centre_deg: f64, spread: [f64; 4], r: f64| spread.map(|d| crown_item(centre_deg + d, r));
-    let cross = ring(0.0, [-90.0, 0.0, 90.0, 180.0], 100.0);
+        |centre_deg: f64, spread: [f64; 5], r: f64| spread.map(|d| crown_item(centre_deg + d, r));
+    let cross = ring(0.0, [-90.0, -18.0, 54.0, 126.0, 198.0], 100.0);
     if fits(&cross) {
         return cross;
     }
     // Toward the roomiest side: away from the edges the orb is close to.
     let (left, right, top, bottom) = (cx - vx0, vx1 - cx, cy - vy0, vy1 - cy);
     let dir = (bottom - top).atan2(right - left).to_degrees();
-    let half = ring(dir, [-75.0, -25.0, 25.0, 75.0], 100.0);
+    let half = ring(dir, [-80.0, -40.0, 0.0, 40.0, 80.0], 100.0);
     if fits(&half) {
         return half;
     }
-    ring(dir, [-45.0, -15.0, 15.0, 45.0], 125.0)
+    ring(dir, [-48.0, -24.0, 0.0, 24.0, 48.0], 120.0)
 }
 
 /// The pointer at (dx, dy) points from the orb's centre is on the orb or, with `crown` open, on a
@@ -1065,8 +1065,8 @@ mod tests {
             (cross[0].y + 100.0).abs() < 1e-9 && cross[0].x.abs() < 1e-9,
             "talk on top"
         );
-        assert!(cross[0].label_above && !cross[1].label_above);
-        // Under the menu bar, in a corner, at each side: all four on screen, inside the window's room.
+        assert!(cross[0].label_above && !cross[2].label_above);
+        // Under the menu bar, in a corner, at each side: all five on screen, inside the window's room.
         let half = f64::from(ORB_SIZE / 2 + CROWN_INSET);
         for centre in [
             (756.0, 110.0),
@@ -1105,8 +1105,8 @@ mod tests {
         assert!(on_orb_shape(0.0, -100.0, Some(&l)), "on « Parler »");
         assert!(on_orb_shape(0.0, -130.0, Some(&l)), "its label, above");
         assert!(
-            on_orb_shape(100.0, 30.0, Some(&l)),
-            "« Aujourd'hui » label, below"
+            on_orb_shape(58.0, 110.0, Some(&l)),
+            "« Réglages » label, below"
         );
         // Between two buttons, the corridor is not live.
         assert!(!on_orb_shape(75.0, -75.0, Some(&l)));

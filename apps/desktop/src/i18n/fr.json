@@ -20,7 +20,11 @@
       "talk": "Parler",
       "today": "Aujourd’hui",
       "memory": "Mémoire",
-      "settings": "Réglages"
+      "settings": "Réglages",
+      "record": "Réunion",
+      "recordLabel": "Enregistrer la réunion",
+      "stop": "Arrêter",
+      "stopLabel": "Arrêter l’enregistrement de la réunion"
     },
     "menu": {
       "settings": "Réglages…",

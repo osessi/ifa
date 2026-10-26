@@ -5,6 +5,7 @@ import {
   Bell,
   Brain,
   Check,
+  CircleDot,
   ClipboardPaste,
   Copy,
   ChevronRight,
@@ -81,6 +82,7 @@ const ICONS = {
   copy: Copy,
   paste: ClipboardPaste,
   send: SendHorizontal,
+  record: CircleDot,
 } satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof ICONS;

@@ -28,8 +28,8 @@ export interface CrownItem {
   y: number;
   labelAbove: boolean;
 }
-/** Talk, today, settings, memory. */
-export type CrownLayout = readonly [CrownItem, CrownItem, CrownItem, CrownItem];
+/** Talk, today, settings, memory, meeting recording. */
+export type CrownLayout = readonly [CrownItem, CrownItem, CrownItem, CrownItem, CrownItem];
 
 const item = (deg: number, r: number): CrownItem => {
   const a = (deg * Math.PI) / 180;
@@ -37,7 +37,7 @@ const item = (deg: number, r: number): CrownItem => {
   return { x: r * Math.cos(a), y, labelAbove: y < -30 };
 };
 /** The cross, with room all round (the core turns it away from screen edges). */
-export const CROSS_LAYOUT: CrownLayout = [item(-90, 100), item(0, 100), item(90, 100), item(180, 100)];
+export const CROSS_LAYOUT: CrownLayout = [item(-90, 100), item(-18, 100), item(54, 100), item(126, 100), item(198, 100)];
 
 /**
  * The pointer at (dx, dy) is on the orb or, with the crown open, on a button or its label: there

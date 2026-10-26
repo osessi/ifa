@@ -54,20 +54,28 @@ describe('Orb', () => {
 });
 
 describe('Crown', () => {
-  it('four_named_buttons_arrow_keys_and_actions', () => {
+  it('five_named_buttons_arrow_keys_and_actions', () => {
     const onAction = vi.fn();
     render(<Crown id="c" layout={CROSS_LAYOUT} onAction={onAction} badge={2} autoFocus />);
     const bar = screen.getByRole('toolbar', { name: 'Actions d’Ifa' });
     const buttons = within(bar).getAllByRole('button');
-    expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['Parler', 'Aujourd’hui (2)', 'Réglages', 'Mémoire']);
+    expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['Parler', 'Aujourd’hui (2)', 'Réglages', 'Mémoire', 'Enregistrer la réunion']);
     // Opened from the keyboard: the first button has the focus, the arrows go round.
     expect(document.activeElement).toBe(buttons[0]);
     fireEvent.keyDown(buttons[0]!, { key: 'ArrowLeft' });
-    expect(document.activeElement).toBe(buttons[3]);
-    fireEvent.keyDown(buttons[3]!, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(buttons[4]);
+    fireEvent.keyDown(buttons[4]!, { key: 'ArrowRight' });
     expect(document.activeElement).toBe(buttons[0]);
     fireEvent.click(buttons[2]!);
     expect(onAction).toHaveBeenCalledWith('settings');
+    fireEvent.click(buttons[4]!);
+    expect(onAction).toHaveBeenCalledWith('record');
+  });
+
+  it('record_becomes_stop_while_a_meeting_records', () => {
+    render(<Crown id="c" layout={CROSS_LAYOUT} onAction={() => undefined} recording />);
+    expect(screen.getByRole('button', { name: 'Arrêter l’enregistrement de la réunion' })).toBeTruthy();
+    expect(screen.getByText('Arrêter')).toBeTruthy();
   });
 });
 

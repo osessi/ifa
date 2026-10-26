@@ -59,12 +59,17 @@ export function App() {
   layoutRef.current = layout;
   // The crown was opened from the keyboard: its first button takes the focus, and the orb gets it back.
   const [crownByKey, setCrownByKey] = useState(false);
+  // Read when the crown opens (no polling): its record button says « Arrêter » during a meeting.
+  const [recording, setRecording] = useState(false);
   const orbButton = useRef<HTMLDivElement>(null);
   const crown = useRef<ReturnType<typeof createCrown> | null>(null);
   crown.current ??= createCrown((open) => {
     // The window grows around the orb's centre (the orb never moves), and shrinks back; opening
     // answers where the buttons fit (turned away from a screen edge).
     if (open) {
+      void invoke<{ recording: boolean }>('meeting_status')
+        .then((s) => setRecording(s.recording))
+        .catch(() => setRecording(false));
       void invoke<CrownLayout | null>('orb_crown', { open })
         .then((l) => crown.current!.open && setLayout(l ?? CROSS_LAYOUT))
         .catch(() => crown.current!.open && setLayout(CROSS_LAYOUT));
@@ -365,9 +370,11 @@ export function App() {
       if (a === 'talk') void invoke('orb_listen').catch(() => undefined);
       else if (a === 'today') void invoke('panel_toggle', { show: true }).catch(() => undefined);
       else if (a === 'memory') openGraph();
+      // The owner's click: the core may then show the system-audio prompt.
+      else if (a === 'record') void invoke(recording ? 'meeting_stop' : 'meeting_start').catch(() => undefined);
       else void invoke('settings_open').catch(() => undefined);
     },
-    [openGraph],
+    [openGraph, recording],
   );
 
   // Right click: native menu « panneau du quotidien » / « Réglages… » / « Ma mémoire… » / « Ma mémoire en 3D » (built once).
@@ -435,7 +442,7 @@ export function App() {
         />
       </div>
       <DropLayer gift={drop.gift} chip={drop.chip} />
-      {layout && <Crown id="orb-crown" layout={layout} onAction={onCrown} badge={badge} autoFocus={crownByKey} />}
+      {layout && <Crown id="orb-crown" layout={layout} onAction={onCrown} badge={badge} recording={recording} autoFocus={crownByKey} />}
     </div>
   );
 }

@@ -126,7 +126,7 @@ describe('orb crown', () => {
     expect(onShape(0, -100, null)).toBe(false);
     expect(onShape(0, -100, CROSS_LAYOUT)).toBe(true);
     expect(onShape(0, -130, CROSS_LAYOUT)).toBe(true);
-    expect(onShape(100, 30, CROSS_LAYOUT)).toBe(true);
+    expect(onShape(58, 110, CROSS_LAYOUT)).toBe(true);
     expect(onShape(75, -75, CROSS_LAYOUT)).toBe(false);
   });
 });
