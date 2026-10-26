@@ -122,6 +122,12 @@ export const SCHEDULED_TURN_FR = (title: string, instruction: string) =>
 export const EVENT_TURN_FR = (title: string, instruction: string) =>
   `Automatisation déclenchée par un événement, programmée par le propriétaire (« ${title} »), ses mots : « ${instruction} ». Fais-la maintenant ; ignore la partie qui dit quand. Il n’est pas devant l’écran : ne pose pas de question.`;
 
+/** « Demander à Ifa » in the memory graph: the fixed question; the element's label follows as untrusted data. */
+export const ASK_ABOUT_FR = {
+  entity: 'Que sais-tu de cet élément de ma mémoire ? Son nom est dans le bloc ci-dessous.',
+  moment: 'Que s’est-il passé lors de ce moment de ma mémoire ? Son titre est dans le bloc ci-dessous.',
+} as const;
+
 /** « Lancer maintenant » from the panel or a card: an owner turn with the automation's words. */
 export const RUN_NOW_TURN_FR = (title: string, instruction: string) =>
   `Lance maintenant mon automatisation « ${title} », mes mots : « ${instruction} ». Fais-la maintenant ; ignore la partie qui dit quand.`;

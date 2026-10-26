@@ -4,9 +4,10 @@ import { z } from 'zod';
 
 /**
  * What started a turn. `text`, `voice`, `shortcut` come from the core (`agent.ask`); `schedule` (an automation, step
- * 6), `tap`, `hotkey` and `event` are set by the brain.
+ * 6), `tap`, `hotkey` and `event` are set by the brain; `graph` is « Demander à Ifa » in the memory graph
+ * (`agent.ask_about`: a fixed question, the element's label as untrusted data).
  */
-export const triggerSchema = z.enum(['text', 'voice', 'shortcut', 'schedule', 'tap', 'hotkey', 'event']);
+export const triggerSchema = z.enum(['text', 'voice', 'shortcut', 'schedule', 'tap', 'hotkey', 'event', 'graph']);
 export type Trigger = z.infer<typeof triggerSchema>;
 
 export const builtinActionSchema = z.enum([

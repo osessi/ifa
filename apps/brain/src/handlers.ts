@@ -31,6 +31,7 @@ import { polishDictation } from './dictation/polish.js';
 import { MeetingCalendar } from './meetings/calendar.js';
 import { addMeetingTasks, deleteMeeting, getMeeting, ingestMeeting, listMeetings, meetingMarkdown, renameSpeaker, resumeMeetingNotes, type MeetingDeps } from './meetings/service.js';
 import { recordSessions } from './memory/activity.js';
+import { askAboutTurn } from './memory/askAbout.js';
 import type { MemoryService } from './memory/service.js';
 import { IntentBus } from './triggers/bus.js';
 import { loadPolicy } from './legba/policy.js';
@@ -410,6 +411,18 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.register('agent.ask', async (params) => {
     try {
       return bus().ask(params);
+    } catch (e) {
+      if (e instanceof AgentClosedError) throw new RpcError(ErrorCode.Internal, 'Agent stopped');
+      throw e;
+    }
+  });
+  // « Demander à Ifa » (memory graph; the core checked the window, the owner's click and the unlock): the label is
+  // read here, never taken from the window.
+  server.register('agent.ask_about', async ({ nodeId }) => {
+    const node = memory().graph({ ids: [nodeId] }).nodes.find((n) => n.id === nodeId);
+    if (!node) throw new RpcError(ErrorCode.InvalidParams, 'Unknown node');
+    try {
+      return bus().ask(askAboutTurn(node));
     } catch (e) {
       if (e instanceof AgentClosedError) throw new RpcError(ErrorCode.Internal, 'Agent stopped');
       throw e;

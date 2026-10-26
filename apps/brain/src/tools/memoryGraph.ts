@@ -26,7 +26,7 @@ interface Output {
   message: string;
 }
 
-/** Opens the 3D memory graph (Touch ID on the core side). Local lookups only; the model never sees a name or text. */
+/** Opens the memory graph (Touch ID on the core side). Local lookups only; the model never sees a name or text. */
 export function memoryGraphTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<Input, Output> {
   /** Graph node id of the best local match: an entity first, else an episode. No model call, no access counted. */
   async function focusOf(about: string): Promise<string | null> {

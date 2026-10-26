@@ -111,6 +111,8 @@ export interface AskParams {
   text: string;
   trigger: Exclude<Trigger, 'schedule' | 'event'>;
   conversationId?: string;
+  /** The text carries external data from this source (`agent.ask_about`): the turn starts tainted. */
+  untrustedSource?: string;
 }
 
 /** An automation's turn (`AutomationRunner`). */
@@ -660,6 +662,7 @@ export class AgentService {
           text: p.text,
           trigger: p.trigger,
           ...(p.conversationId !== undefined ? { conversationId: p.conversationId } : {}),
+          ...(p.untrustedSource !== undefined ? { untrustedSource: p.untrustedSource } : {}),
           signal,
         },
         this.loopDeps(turn),

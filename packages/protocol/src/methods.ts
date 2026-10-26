@@ -39,6 +39,7 @@ import {
   forgetReportSchema,
   forgetTargetSchema,
   graphEdgeSchema,
+  graphNodeIdSchema,
   graphNodeSchema,
   memoryChangedSchema,
   memoryPressureSchema,
@@ -121,6 +122,12 @@ export const methods = {
       trigger: z.enum(['text', 'voice', 'shortcut']),
       conversationId: z.string().optional(),
     }),
+    result: z.object({ turnId: z.string() }),
+  },
+  // « Demander à Ifa » (memory graph, the owner's click): the brain reads the element's label itself and asks a fixed
+  // question about it, the label as untrusted data (trigger `graph`).
+  'agent.ask_about': {
+    params: z.object({ nodeId: graphNodeIdSchema }).strict(),
     result: z.object({ turnId: z.string() }),
   },
   'agent.confirm': {
