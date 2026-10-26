@@ -40,13 +40,13 @@ use ifa_voice::tts::{Synth, VoiceInfo, VoiceQuality};
 use ifa_voice::wake::EnrollWakeModels;
 use ifa_voice::{
     earcon, AudioSource, DisabledReason, Earcon, Embedder, EngineCfg, EngineDeps, FrameHook, Lang,
-    ListenCheck, Playback, ProbSource, Segment, Transcriber, VoiceEngine, VoiceError, VoiceEvent,
-    VoiceState, WakeDetector, WakeMatch, FRAME,
+    ListenCheck, NotHeardReason, Playback, ProbSource, Segment, Transcriber, VoiceEngine,
+    VoiceError, VoiceEvent, VoiceState, WakeDetector, WakeMatch, FRAME,
 };
 use serde::Serialize;
 use serde_json::Value;
 
-pub use enroll::{EnrollCfg, EnrollEvent, Phrase, PhraseKind};
+pub use enroll::{EnrollCfg, EnrollEvent, Phrase, PhraseKind, Reading};
 use mic::{ensure_mic, MicAuth, MicPermission};
 use output::{OutputFactory, ResilientOutput, SharedVoiceSynth};
 use texts::fr;
@@ -66,6 +66,8 @@ const MAX_SAY_CHARS: usize = 8000;
 const PREWARM_TEXT: &str = "Bonjour.";
 /// Voix étrangères rendues pour la calibration.
 const IMPOSTOR_VOICES: usize = 4;
+/// A reply queued before the engine started is dropped after this (stale by then).
+const QUEUED_SAY_MAX_AGE: Duration = Duration::from_secs(60);
 /// Attente maximale de l'arrêt du moteur quand l'app quitte (le fil principal attend).
 const EXIT_WAIT: Duration = Duration::from_millis(1500);
 
@@ -182,6 +184,20 @@ pub enum VoiceEventDto {
     DictationLevel {
         level: f32,
     },
+    /// Ifa listened for a command and none came: the orb and the bubble say why (no text).
+    NotHeard {
+        reason: NotHeard,
+    },
+}
+
+/// Why nothing was heard ([`VoiceEvent::NotHeard`]). Mirror: `voiceEvent.ts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotHeard {
+    Voice,
+    Empty,
+    Silence,
+    Failed,
 }
 
 impl From<&VoiceEvent> for VoiceEventDto {
@@ -210,6 +226,14 @@ impl From<&VoiceEvent> for VoiceEventDto {
             },
             VoiceEvent::Level(level) => Self::Level { level: *level },
             VoiceEvent::DictationLevel(level) => Self::DictationLevel { level: *level },
+            VoiceEvent::NotHeard(reason) => Self::NotHeard {
+                reason: match reason {
+                    NotHeardReason::Voice => NotHeard::Voice,
+                    NotHeardReason::Empty => NotHeard::Empty,
+                    NotHeardReason::Silence => NotHeard::Silence,
+                    NotHeardReason::Failed => NotHeard::Failed,
+                },
+            },
         }
     }
 }
@@ -236,6 +260,7 @@ pub fn voice_event_windows(event: &VoiceEventDto) -> &'static [&'static str] {
         VoiceEventDto::Rejected { .. } => &[ORB_WINDOW, SETUP_WINDOW],
         // Relayed as the orb's and the band's own level events.
         VoiceEventDto::DictationLevel { .. } => &[],
+        VoiceEventDto::NotHeard { .. } => &[ORB_WINDOW, BUBBLE_WINDOW, SETUP_WINDOW],
         _ => &[ORB_WINDOW],
     }
 }
@@ -428,6 +453,8 @@ type Job = Box<dyn FnOnce(&Arc<Inner>) + Send>;
 struct Session {
     id: u64,
     cancel: Arc<AtomicBool>,
+    /// The free reading, ended early by « J'ai fini ».
+    reading: Arc<Reading>,
     /// Capture terminée (ou en échec), en attente de `voice_enroll_finish`.
     done: crossbeam_channel::Receiver<Result<enroll::Captured, String>>,
 }
@@ -452,6 +479,9 @@ struct HubState {
     mic_opened_at: Option<Instant>,
     /// See [`VoiceStatus::wake_model_refused`].
     wake_refused: bool,
+    /// Text asked to be said before the engine existed (the greeting at startup): said as soon
+    /// as it starts, unless older than [`QUEUED_SAY_MAX_AGE`].
+    queued_say: Option<(String, Instant)>,
     /// Dictation-only capture (the engine had no open microphone).
     solo: Option<SoloDictation>,
 }
@@ -625,6 +655,7 @@ impl VoiceHub {
                 mic_opened_at: None,
                 wake_refused: false,
                 solo: None,
+                queued_say: None,
             }),
             control: Mutex::new(None),
             voice: Arc::new(Mutex::new(String::new())),
@@ -772,19 +803,27 @@ impl VoiceHub {
         if text.is_empty() {
             return Ok(());
         }
-        if text.chars().count() > MAX_SAY_CHARS {
+        let chars = text.chars().count();
+        if chars > MAX_SAY_CHARS {
             return Err("texte trop long".into());
         }
-        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         match &state.engine {
             Some(engine) => {
+                log::info!("voice: reply sent to the speech engine ({chars} chars)");
                 match listen_after {
                     Some(check) => engine.say_then_listen(text, check),
                     None => engine.say(text),
                 }
                 Ok(())
             }
-            None => Err("voix indisponible".into()),
+            None => {
+                // The engine is still starting (the greeting) or restarting: said once it
+                // runs, without the listening window after it.
+                log::info!("voice: reply queued until the voice engine starts ({chars} chars)");
+                state.queued_say = Some((text.to_string(), Instant::now()));
+                Ok(())
+            }
         }
     }
 
@@ -798,6 +837,8 @@ impl VoiceHub {
             .engine
         {
             engine.listen_now();
+        } else {
+            log::info!("voice: listen asked but the voice engine is not running");
         }
     }
 
@@ -964,6 +1005,18 @@ impl VoiceHub {
     /// propriétaire.
     pub async fn enroll_finish(&self) -> Result<(), String> {
         self.run(|inner| inner.enroll_finish()).await?
+    }
+
+    /// « J'ai fini » during the free reading: `Ok` once enough speech was heard for a good
+    /// voiceprint (the test phrases follow), else the speech still missing, in ms.
+    pub fn enroll_done_reading(&self) -> Result<(), u64> {
+        let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(session) = &s.session else {
+            return Err(self.inner.enroll_cfg.min_speech_ms);
+        };
+        let done = session.reading.finish(self.inner.enroll_cfg.min_speech_ms);
+        log::info!("enrollment: « J'ai fini » pressed, {done:?} (ms missing)");
+        done
     }
 
     pub fn enroll_cancel(&self) {
@@ -1153,7 +1206,15 @@ impl Inner {
                 inner.on_event(event);
             }
         });
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).engine = Some(engine);
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((text, at)) = s.queued_say.take() {
+            if at.elapsed() <= QUEUED_SAY_MAX_AGE {
+                let chars = text.chars().count();
+                log::info!("voice: saying the queued reply ({chars} chars)");
+                engine.say(&text);
+            }
+        }
+        s.engine = Some(engine);
     }
 
     /// Micro autorisé mais perdu : programme une réouverture, dans la limite de
@@ -1278,7 +1339,6 @@ impl Inner {
             }
             VoiceEvent::AwaitingCommand => self.earcon(Earcon::Listen),
             VoiceEvent::Error(message) => log::warn!("voix : {message}"),
-            VoiceEvent::Rejected { score } => log::debug!("voix refusée (score {score:.2})"),
             _ => {}
         }
         (self.hooks.emit_voice)(dto);
@@ -1337,6 +1397,7 @@ impl Inner {
             }
         };
         let cancel = Arc::new(AtomicBool::new(false));
+        let reading = Arc::new(Reading::default());
         let (tx, rx) = crossbeam_channel::bounded(1);
         let id = {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1345,6 +1406,7 @@ impl Inner {
             s.session = Some(Session {
                 id,
                 cancel: Arc::clone(&cancel),
+                reading: Arc::clone(&reading),
                 done: rx,
             });
             id
@@ -1371,6 +1433,7 @@ impl Inner {
                     wake,
                     &cfg,
                     &cancel,
+                    &reading,
                     &emit,
                 )
                 .map_err(|e| enroll_message(&e));

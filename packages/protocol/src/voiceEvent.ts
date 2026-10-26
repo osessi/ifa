@@ -25,4 +25,9 @@ export type VoiceEvent =
   /** Voice level 0..1 (owner's microphone while listening, Ifa's speech while speaking), ≤ 16 per second, orb only. */
   | { kind: 'level'; level: number }
   /** A verified command arrived (its text goes to the bubble only); setup window only. */
-  | { kind: 'commandAccepted' };
+  | { kind: 'commandAccepted' }
+  /** Ifa listened for a command and none came (orb, bubble, setup): never any text. */
+  | { kind: 'notHeard'; reason: VoiceNotHeardReason };
+
+/** Why nothing was heard: voice refused, nothing understood, no speech in the window, a model failed. */
+export type VoiceNotHeardReason = 'voice' | 'empty' | 'silence' | 'failed';

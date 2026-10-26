@@ -381,6 +381,7 @@ pub fn bubble_show(window: WebviewWindow, height: f64) -> Result<(), String> {
         crate::window::hold_alerts(app);
         anchor_next_to_orb(&window, size, BUBBLE_MAX_HEIGHT)?;
         let shown = window.show().map_err(|e| e.to_string());
+        log::info!("bubble shown");
         crate::window::release_alerts(app);
         shown?;
     }

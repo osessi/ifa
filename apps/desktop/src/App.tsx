@@ -17,7 +17,7 @@ import { onAppearance, useA11y } from './theme/theme';
 import { CALM, orbStateFromAgent, parseVitals, vitalsHint, type OrbState } from './orb/orbState';
 import { scheduleErrorExpiry } from './agent/agentStore';
 import { useAgentUi } from './agent/useAgentUi';
-import { INITIAL_VOICE_VIEW, createVoiceStore, orbStateWithVoice, type VoiceView } from './voice/voiceStore';
+import { INITIAL_VOICE_VIEW, createVoiceStore, notHeardText, orbStateWithVoice, type VoiceView } from './voice/voiceStore';
 
 const POSITION_KEY = 'orb.position';
 const SAVE_DEBOUNCE_MS = 300;
@@ -114,6 +114,9 @@ export function App() {
         input.level = e.payload.level;
         input.levelAt = performance.now();
         input.wake();
+      } else if (e.payload.kind === 'notHeard') {
+        // Listened for a command and none came: the orb says why, briefly.
+        setNotice(notHeardText(e.payload.reason));
       } else store.dispatch(e.payload);
     });
     return () => {

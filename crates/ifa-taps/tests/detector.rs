@@ -62,6 +62,20 @@ fn two_knocks_detected() {
 }
 
 #[test]
+fn stats_count_what_was_heard() {
+    let (buf, lasts) = patterns(3, 7);
+    let mut det = TapDetector::new(TapParams::default());
+    let evs = run(&mut det, &buf);
+    let stats = det.take_stats();
+    assert_eq!(stats.frames, (buf.len() / FRAME) as u64);
+    assert_eq!(stats.patterns as usize, evs.len());
+    assert!(stats.knocks as usize >= 3 * lasts.len());
+    assert!(stats.best_margin > 0.0 && stats.best_margin <= 1.0);
+    // Counted again from zero.
+    assert_eq!(det.take_stats().frames, 0);
+}
+
+#[test]
 fn three_and_four_knocks_detected() {
     assert_found(3, 2);
     assert_found(4, 3);

@@ -70,6 +70,8 @@ export interface AgentUiState {
   pendingHeard: string | null;
   /** Short answer the voiceprint could not check (step 6): shown apart, never a command. */
   unverified: string | null;
+  /** Ifa listened for a command and none came (`voice-event` `notHeard`): why, in a few words. */
+  voiceHint: string | null;
   /** Screen session of the turn (machine control). */
   screen: ScreenUiState;
   /** Tool call running now (the orb shows a memory lookup as a consultation). */
@@ -90,7 +92,9 @@ export type UiAction =
   /** Transcribed voice command (`voice-event` `utterance`), before or just after its turn. */
   | { kind: 'ui:heard'; text: string }
   /** Unverified short answer (`voice-event` `unverifiedAnswer`): shown, never run. */
-  | { kind: 'ui:unverified'; text: string };
+  | { kind: 'ui:unverified'; text: string }
+  /** Nothing heard (`voice-event` `notHeard`): the hint, shown alone. */
+  | { kind: 'ui:voice_hint'; text: string };
 
 export type AgentInput = AgentEventMessage | UiAction;
 
@@ -111,6 +115,7 @@ const emptyTurn = {
   heard: null,
   pendingHeard: null,
   unverified: null,
+  voiceHint: null,
   screen: initialScreen,
   runningTool: null,
   hideArmed: false,
@@ -183,6 +188,10 @@ function onUi(state: AgentUiState, a: UiAction): AgentUiState {
     case 'ui:unverified':
       if (turnRunning(state)) return { ...state, unverified: a.text };
       return { ...state, ...emptyTurn, notices: [], unverified: a.text, hideArmed: true };
+    case 'ui:voice_hint':
+      // A running turn keeps its bubble: the orb's notice is enough then.
+      if (turnRunning(state) || state.confirm !== null) return state;
+      return { ...state, ...emptyTurn, notices: [], voiceHint: a.text, hideArmed: true };
     case 'ui:undo_expired':
       return state.undo?.callId === a.callId ? { ...state, undo: null } : state;
     case 'ui:undo_result':
@@ -305,7 +314,7 @@ const endScreen = (screen: ScreenUiState, turnId: string): ScreenUiState =>
 /** Vrai tant que la bulle a quelque chose à montrer. */
 export function bubbleVisible(s: AgentUiState): boolean {
   if (s.dismissed) return false;
-  if (s.heard !== null || s.unverified !== null) return true;
+  if (s.heard !== null || s.unverified !== null || s.voiceHint !== null) return true;
   if (s.turnId === null) return false;
   return (
     s.confirm !== null ||

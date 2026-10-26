@@ -58,6 +58,21 @@ impl SideState {
     }
 }
 
+/// What the detector heard since the last [`TapDetector::take_stats`] (diagnostics; no audio).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TapStats {
+    pub frames: u64,
+    /// Onsets judged knocks, and their best margin over the onset threshold (0..1).
+    pub knocks: u32,
+    pub best_margin: f32,
+    /// Onsets judged something else (a click, a voice, a slam, or refused by the knock filter).
+    pub others: u32,
+    /// Patterns heard and closed.
+    pub patterns: u32,
+    /// Groups dropped: `[busy background, mixed or badly spaced, wrong count, filtered]`.
+    pub dropped: [u32; 4],
+}
+
 /// Streaming knock-pattern detector over 16 kHz mono frames. No allocation per frame (with a
 /// side: one small allocation per knock, to read its raw window).
 pub struct TapDetector {
@@ -67,6 +82,7 @@ pub struct TapDetector {
     rhythm: Rhythm,
     blocks: u64,
     side: Option<SideState>,
+    stats: TapStats,
 }
 
 impl TapDetector {
@@ -78,6 +94,7 @@ impl TapDetector {
             blocks: 0,
             params,
             side: None,
+            stats: TapStats::default(),
         }
     }
 
@@ -97,6 +114,7 @@ impl TapDetector {
     /// closes in this frame.
     pub fn push_frame(&mut self, frame: &[f32; FRAME], at: Instant) -> Option<TapEvent> {
         let frame_block = self.blocks;
+        self.stats.frames += 1;
         let mut out = None;
         for &s in frame {
             let Some(e) = self.energy.feed(s) else {
@@ -106,6 +124,13 @@ impl TapDetector {
             self.blocks += 1;
             if let Some(onset) = self.onsets.push(e, t) {
                 let onset = self.rhythm.judge(onset);
+                match onset {
+                    Onset::Knock { margin, .. } => {
+                        self.stats.knocks += 1;
+                        self.stats.best_margin = self.stats.best_margin.max(margin);
+                    }
+                    Onset::Other { .. } => self.stats.others += 1,
+                }
                 let closed = self.rhythm.on_onset(onset);
                 self.close(closed, &mut out);
                 if let Onset::Knock { t, .. } = onset {
@@ -123,6 +148,9 @@ impl TapDetector {
             {
                 s.resolve();
             }
+        }
+        if out.is_some() {
+            self.stats.patterns += 1;
         }
         out.map(|(g, side)| TapEvent {
             count: g.count,
@@ -162,6 +190,18 @@ impl TapDetector {
         } else {
             at.checked_sub(d).unwrap_or(at)
         });
+    }
+
+    /// What was heard since the last call (then counted again from zero).
+    pub fn take_stats(&mut self) -> TapStats {
+        let mut stats = std::mem::take(&mut self.stats);
+        stats.dropped = self.rhythm.take_dropped();
+        stats
+    }
+
+    /// Energy ratio over the adaptive floor an onset needs (at the current sensitivity).
+    pub fn onset_ratio(&self) -> f32 {
+        self.params.effective_onset_ratio()
     }
 
     pub fn set_sensitivity(&mut self, s: f32) {

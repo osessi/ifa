@@ -10,7 +10,7 @@ mod rhythm;
 mod side;
 
 pub use clap::ClapDetector;
-pub use detector::TapDetector;
+pub use detector::{TapDetector, TapStats};
 pub use filter::{KnockFilter, OnsetFeatures, MAX_DECAY_MS};
 pub use params::TapParams;
 pub use side::{gcc_phat, RawRing, RingWriter, SideError, SideEstimator};

@@ -13,6 +13,7 @@
     "allow-voice-enroll-start",
     "allow-voice-enroll-finish",
     "allow-voice-enroll-cancel",
+    "allow-voice-enroll-done-reading",
     "allow-voice-open-mic-settings"
   ]
 }

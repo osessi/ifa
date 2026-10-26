@@ -10,6 +10,9 @@ import { INITIAL_STEP, reduceEnroll, ringSegments, wakeTakeText, type EnrollEven
 import './enroll.css';
 
 const t = fr.voice.enroll;
+/** About how long reading the text aloud takes (≈ 16 characters a second): after that, the
+ *  owner is asked to keep talking if the bar is not full yet. */
+export const READ_TEXT_MS = Math.round((t.text.length / 16) * 1000);
 
 const R = 54;
 const C = 2 * Math.PI * R;
@@ -109,6 +112,22 @@ export function EnrollFlow({ onDone, pack }: { onDone: () => void; pack?: PackSt
   const finishing = useRef(false);
   const active = useRef(false);
   const { reduceMotion: reduced } = useA11y();
+  // The text is read but the bar is not full: keep talking. `needMore`: seconds of speech still
+  // missing after « J'ai fini ».
+  const [textDone, setTextDone] = useState(false);
+  const [needMore, setNeedMore] = useState<number | null>(null);
+  const reading = step.kind === 'reading';
+  useEffect(() => {
+    setTextDone(false);
+    setNeedMore(null);
+    if (!reading) return;
+    const id = window.setTimeout(() => setTextDone(true), READ_TEXT_MS);
+    return () => window.clearTimeout(id);
+  }, [reading]);
+  const doneReading = async () => {
+    const r = await invoke<{ ok: boolean; missingSec: number }>('voice_enroll_done_reading').catch(() => null);
+    if (r && !r.ok) setNeedMore(r.missingSec);
+  };
 
   const finish = useCallback(async () => {
     if (finishing.current) return;
@@ -202,7 +221,17 @@ export function EnrollFlow({ onDone, pack }: { onDone: () => void; pack?: PackSt
           ) : (
             <>
               <progress max={1} value={step.progress} aria-label={t.listening} />
-              {cancelButton}
+              {(textDone || needMore !== null) && (
+                <p className="enroll-note" role="status">
+                  {needMore !== null ? fmt(t.needMore, { seconds: needMore }) : t.keepTalking}
+                </p>
+              )}
+              <div className="enroll-actions">
+                <Button variant="primary" onClick={() => void doneReading()}>
+                  {t.doneReading}
+                </Button>
+                {cancelButton}
+              </div>
             </>
           )}
         </>

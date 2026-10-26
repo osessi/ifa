@@ -1,4 +1,4 @@
-import type { VoiceDisabledReason, VoiceEvent, VoiceStateName } from '@ifa/protocol';
+import type { VoiceDisabledReason, VoiceEvent, VoiceNotHeardReason, VoiceStateName } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import type { OrbState } from '../orb/orbState';
 
@@ -45,10 +45,18 @@ export function reduceVoice(view: VoiceView, event: VoiceEvent): VoiceView {
     case 'stopRequested':
     case 'error':
     case 'commandAccepted':
+    // Shown as a short notice by the orb window itself (App), and as a hint in the bubble.
+    case 'notHeard':
     // The level goes straight to the orb's render loop, never through React state.
     case 'level':
       return view;
   }
+}
+
+/** What the orb and the bubble say when Ifa listened for a command and none came. */
+export function notHeardText(reason: VoiceNotHeardReason): string {
+  const texts: Record<VoiceNotHeardReason, string> = fr.voice.notHeard;
+  return Object.hasOwn(texts, reason) ? texts[reason] : fr.voice.notHeard.empty;
 }
 
 /** A starting or failed brain wins; otherwise voice activity shows over the resting orb. */

@@ -585,6 +585,22 @@ export class AgentService {
     };
   }
 
+  /** Which model each role would use, for the log at start: kinds and states only, never a key. */
+  async logModels(): Promise<void> {
+    try {
+      const s = await this.status();
+      const role = (name: 'general' | 'complex' | 'vision') => {
+        const r = s.roles[name];
+        if (!r.configured) return `${name}: none`;
+        const kind = r.online ? 'cloud' : 'local';
+        return `${name}: ${kind}${r.keyPresent ? '' : ' (key missing)'} -> ${r.effectiveRole ?? 'unusable'}`;
+      };
+      log.info(`models: local ${s.local.state}${s.local.modelId ? '' : ' (no local model)'}; ${role('general')}; ${role('complex')}; ${role('vision')}`);
+    } catch (e) {
+      log.warn('models: status unavailable:', e instanceof Error ? e.name : 'error');
+    }
+  }
+
   /** Arrêt : tour en cours annulé, modèles locaux déchargés. */
   async close(): Promise<void> {
     this.closed = true;
@@ -609,6 +625,8 @@ export class AgentService {
     if (this.current?.scheduled && ev.turnId === this.current.turnId) return this.track(ev);
     this.opts.server.notify('agent.event', ev);
     this.track(ev);
+    if (ev.kind === 'error') log.info(`agent turn error: ${ev.code}`);
+    if (ev.kind === 'route') log.info(`agent turn model: ${ev.role} (${ev.online ? 'cloud' : 'local'})`);
     // An error is spoken whenever the answer would be; a cancellation never is.
     if (ev.kind === 'error' && ev.code !== 'cancelled' && this.replyChannels().speak) {
       speakAloud(this.opts.server, speakTemplate(AGENT_VOICE_ERRORS_FR[ev.code]).text);
@@ -655,6 +673,7 @@ export class AgentService {
       return null;
     }
     let result: TurnResult;
+    log.info(`agent turn start (${p.trigger}, ${p.text.length} chars)`);
     try {
       // Premier tour après le démarrage : le modèle local du palier est d'abord construit.
       await this.localChain;
@@ -677,6 +696,7 @@ export class AgentService {
       this.emit({ kind: 'error', turnId, code: 'internal', message: AGENT_ERRORS_FR.internal });
       return null;
     }
+    log.info(`agent turn end: ${result.status} (reply ${result.text.length} chars)`);
     if (result.status !== 'done') return null;
     const { show, speak } = this.replyChannels();
     this.emit({ kind: 'done', turnId, text: result.text, conversationId: result.conversationId, show, speak });

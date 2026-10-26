@@ -1360,8 +1360,10 @@ pub fn run() {
                     let handle = handle.clone();
                     async move {
                         if let Some(supervisor) = handle.try_state::<Supervisor>() {
-                            if let Err(e) = supervisor.call("triggers.fire", params).await {
-                                log::warn!("tap not fired: {e}");
+                            match supervisor.call("triggers.fire", params).await {
+                                // `{ok, reason?}`: ids and codes only.
+                                Ok(result) => log::info!("taps: fire result {result}"),
+                                Err(e) => log::warn!("tap not fired: {e}"),
                             }
                         }
                     }
@@ -1558,6 +1560,7 @@ pub fn run() {
             voice_cmd::voice_enroll_start,
             voice_cmd::voice_enroll_finish,
             voice_cmd::voice_enroll_cancel,
+            voice_cmd::voice_enroll_done_reading,
             voice_cmd::voice_say,
             voice_cmd::voice_list_voices,
             voice_cmd::voice_set_voice,
@@ -2254,6 +2257,7 @@ mod tests {
                         "voice_enroll_start",
                         "voice_enroll_finish",
                         "voice_enroll_cancel",
+                        "voice_enroll_done_reading",
                         "voice_open_mic_settings",
                     ],
                 ),

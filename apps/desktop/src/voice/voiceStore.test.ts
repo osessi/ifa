@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { VoiceEvent } from '@ifa/protocol';
+import fr from '../i18n/fr.json';
 import {
   INITIAL_VOICE_VIEW,
   createVoiceStore,
+  notHeardText,
   orbStateWithVoice,
   reduceVoice,
   type VoiceView,
@@ -88,5 +90,13 @@ describe('reduceVoice: level', () => {
   it('a level event changes nothing in the view', () => {
     const view = run([state('listening')]);
     expect(reduceVoice(view, { kind: 'level', level: 0.6 })).toBe(view);
+  });
+});
+
+describe('notHeardText', () => {
+  it('says why for each reason, in French', () => {
+    expect(notHeardText('voice')).toBe(fr.voice.notHeard.voice);
+    expect(notHeardText('silence')).toBe(fr.voice.notHeard.silence);
+    expect(notHeardText('nope' as never)).toBe(fr.voice.notHeard.empty);
   });
 });

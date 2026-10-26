@@ -268,6 +268,30 @@ pub enum VoiceEvent {
     /// Microphone level 0..1 while a dictation records (about 16 per second); one `0.0` when
     /// it ends.
     DictationLevel(f32),
+    /// Ifa was listening for the owner (after « Ifa », a tap, push-to-talk, or its own
+    /// question) and no command came out of it: the owner is told why. Never carries text.
+    NotHeard(NotHeardReason),
+}
+
+/// Why a command Ifa listened for gave nothing ([`VoiceEvent::NotHeard`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotHeardReason {
+    /// The voiceprint refused the voice.
+    Voice,
+    /// The voice passed but nothing usable was transcribed.
+    Empty,
+    /// The window after « Ifa » or a tap closed without speech.
+    Silence,
+    /// A model failed while handling it.
+    Failed,
+}
+
+/// What came out of a command Ifa listened for (see [`Core::invited`]).
+#[derive(Debug, Default, Clone, Copy)]
+struct Outcome {
+    rejected: bool,
+    passed: bool,
+    failed: bool,
 }
 
 /// Réglages du moteur.
@@ -897,6 +921,8 @@ struct Core {
     /// Capture time of the first frame after frames were lost (the capture queue dropped its
     /// oldest, or the device skipped).
     last_gap: Option<Instant>,
+    /// What the command being handled gave so far ([`Core::invited`]).
+    outcome: Outcome,
     /// Dictation in progress (`dictation_begin`): cleaned audio, never woken on, never judged.
     dictation: Option<Dictation>,
 }
@@ -978,6 +1004,7 @@ impl Core {
             spoken: None,
             last_gap: None,
             dictation: None,
+            outcome: Outcome::default(),
         }
     }
 
@@ -1050,8 +1077,48 @@ impl Core {
         at
     }
 
-    fn emit(&self, event: VoiceEvent) {
+    fn emit(&mut self, event: VoiceEvent) {
+        match &event {
+            VoiceEvent::Rejected { score } => {
+                self.outcome.rejected = true;
+                log::info!("voice: rejected (score {score:.2})");
+            }
+            VoiceEvent::Utterance { text, score, .. } => {
+                self.outcome.passed = true;
+                let chars = text.chars().count();
+                log::info!("voice: utterance accepted ({chars} chars, score {score:.2})");
+            }
+            VoiceEvent::UnverifiedAnswer { text, .. } => {
+                self.outcome.passed = true;
+                let chars = text.chars().count();
+                log::info!("voice: short unverified answer ({chars} chars)");
+            }
+            VoiceEvent::Error(_) => self.outcome.failed = true,
+            VoiceEvent::NotHeard(reason) => log::info!("voice: nothing heard ({reason:?})"),
+            _ => {}
+        }
         (self.on_event)(event);
+    }
+
+    /// Handles a command Ifa listened for; when it gives no utterance, the owner is told why
+    /// ([`VoiceEvent::NotHeard`]).
+    /// `question`: the window after Ifa's own question, where a refused voice is most often
+    /// the room (TV, someone else), not the owner: only « not understood » is reported there.
+    fn invited(&mut self, question: bool, handle: impl FnOnce(&mut Self)) {
+        self.outcome = Outcome::default();
+        handle(self);
+        let o = std::mem::take(&mut self.outcome);
+        if o.passed || (question && o.rejected) {
+            return;
+        }
+        let reason = if o.rejected {
+            NotHeardReason::Voice
+        } else if o.failed {
+            NotHeardReason::Failed
+        } else {
+            NotHeardReason::Empty
+        };
+        self.emit(VoiceEvent::NotHeard(reason));
     }
 
     fn set_state(&mut self, state: VoiceState) {
@@ -1215,13 +1282,21 @@ impl Core {
         let Some(next) = self.pending.pop_front() else {
             return;
         };
+        let started = Instant::now();
+        let chars = next.text.chars().count();
         let pcm = match self.synth.render(&next.text, &self.cfg.voice_id) {
             Ok(pcm) => pcm,
             Err(e) => {
+                log::warn!("voice: speech not rendered ({chars} chars): {e}");
                 self.emit(VoiceEvent::Error(e.to_string()));
                 return;
             }
         };
+        log::info!(
+            "voice: speaking a sentence ({chars} chars, {} ms of audio, rendered in {} ms)",
+            ms(pcm.len()),
+            started.elapsed().as_millis()
+        );
         // Interrompu pendant le rendu : rien n'est joué.
         if self.cancelled(next.generation) {
             return;
@@ -1255,16 +1330,19 @@ impl Core {
             if !front.playing.is_finished() {
                 break;
             }
-            if let Some(e) = front.playing.error() {
-                self.emit(VoiceEvent::Error(e.to_string()));
-            }
-            if let Some(end) = front.playing.ends_at() {
+            let (error, end) = (front.playing.error(), front.playing.ends_at());
+            if let Some(end) = end {
                 self.heard_until = Some(self.heard_until.map_or(end, |h| h.max(end)));
             }
             self.in_flight.pop_front();
+            if let Some(e) = error {
+                log::warn!("voice: speech playback failed: {e}");
+                self.emit(VoiceEvent::Error(e.to_string()));
+            }
         }
         let more = self.pending.iter().any(|p| !self.cancelled(p.generation));
         if self.speaking && self.in_flight.is_empty() && !more {
+            log::info!("voice: speech finished");
             self.leave_speaking();
             if let Some((generation, check)) = self.listen_after.take() {
                 if !self.cancelled(generation) && !self.deaf() && self.ptt.is_none() && check() {
@@ -1289,6 +1367,15 @@ impl Core {
         } else {
             heard.unwrap_or(now + UNKNOWN_LATENCY) + ECHO_GUARD
         };
+        log::info!(
+            "voice: listening window open for {} ms ({})",
+            window.as_millis(),
+            if wake.is_some() {
+                "after « Ifa »"
+            } else {
+                "after Ifa's question"
+            }
+        );
         self.follow_up = Some(FollowUp {
             deadline: now + window,
             echo_until,
@@ -1319,6 +1406,10 @@ impl Core {
         // A segment already open is the room before the tap, not the command.
         self.drop_segment();
         self.judge_floor = self.gate.voiced_threshold();
+        log::info!(
+            "voice: listening window open for {} ms (tap)",
+            self.cfg.follow_up.as_millis()
+        );
         self.follow_up = Some(FollowUp {
             deadline: now + self.cfg.follow_up,
             echo_until,
@@ -1379,6 +1470,7 @@ impl Core {
             live,
             ..Dictation::default()
         });
+        log::info!("voice: dictation started (recording {})", !failed);
         if failed {
             return;
         }
@@ -1395,6 +1487,13 @@ impl Core {
         let d = self.dictation.take();
         self.emit(VoiceEvent::DictationLevel(0.0));
         let reply = reply.or_else(|| d.as_ref().and_then(|d| d.end.as_ref()).map(|e| e.1.clone()));
+        if let Some(d) = &d {
+            log::info!(
+                "voice: dictation ended ({:.1} s recorded, failed {})",
+                d.pcm.len() as f32 / crate::SAMPLE_RATE as f32,
+                d.failed
+            );
+        }
         if let Some(reply) = reply {
             let _ = reply.send(match d {
                 Some(d) if !d.failed => Ok(d.pcm),
@@ -1463,8 +1562,14 @@ impl Core {
             .as_ref()
             .is_some_and(|f| Instant::now() >= f.deadline && !waiting_segment)
         {
-            self.follow_up = None;
+            let expired = self.follow_up.take().expect("window checked above");
+            log::info!("voice: listening window closed without speech");
             self.settle();
+            // Asked to speak (« Ifa », a tap) and nothing came: say so. A question left
+            // unanswered needs no comment.
+            if !expired.answer {
+                self.emit(VoiceEvent::NotHeard(NotHeardReason::Silence));
+            }
         }
     }
 
@@ -1700,12 +1805,23 @@ impl Core {
         self.set_state(VoiceState::Verifying);
         let print = self.print.clone()?;
         if segment.pcm.len() < MIN_EMBED_SAMPLES {
+            log::info!(
+                "voice: {} ms segment, too short to judge",
+                ms(segment.pcm.len())
+            );
             self.emit(VoiceEvent::Rejected { score: 0.0 });
             return None;
         }
         let emb = self.embed(&segment.pcm)?;
         let (ok, score) =
             verify_segment(&print, &emb, segment.speech_ms, self.cfg.accept_threshold);
+        log::info!(
+            "voice: voiceprint {} on {} ms ({} ms speech): score {score:.2}, threshold {:.2}",
+            if ok { "passed" } else { "refused" },
+            ms(segment.pcm.len()),
+            segment.speech_ms,
+            self.cfg.accept_threshold
+        );
         if !ok {
             self.emit(VoiceEvent::Rejected { score });
             return None;
@@ -1733,10 +1849,12 @@ impl Core {
         }
         let groups = voice_groups(pcm, self.judge_floor);
         if groups.is_empty() {
+            log::info!("voice: no voice above the floor in {} ms", ms(pcm.len()));
             self.emit(VoiceEvent::Rejected { score: 0.0 });
             return None;
         }
         let mut min = f32::INFINITY;
+        let count = groups.len();
         for group in &groups {
             if group.pcm.len() < WINDOW_SAMPLES {
                 min = min.min(self.voice_alone(print, &group.pcm)?);
@@ -1747,6 +1865,7 @@ impl Core {
                 min = min.min(self.voice_alone(print, window)?);
             }
         }
+        log::info!("voice: every window passed ({count} groups, lowest {min:.2})");
         Some(min)
     }
 
@@ -1755,6 +1874,7 @@ impl Core {
     /// d'acceptation au-delà. `Rejected` est émis en cas de refus.
     fn voice_alone(&mut self, print: &Voiceprint, pcm: &[f32]) -> Option<f32> {
         if pcm.len() < FOLLOW_UP_MIN_SAMPLES.max(MIN_EMBED_SAMPLES) {
+            log::info!("voice: {} ms of voice, too short to judge", ms(pcm.len()));
             self.emit(VoiceEvent::Rejected { score: 0.0 });
             return None;
         }
@@ -1766,6 +1886,10 @@ impl Core {
         let emb = self.embed(pcm)?;
         let (ok, score) = verify(print, &emb, threshold);
         if !ok {
+            log::info!(
+                "voice: voiceprint refused a {} ms window: score {score:.2}, threshold {threshold:.2}",
+                ms(pcm.len())
+            );
             self.emit(VoiceEvent::Rejected { score });
             return None;
         }
@@ -1773,6 +1897,21 @@ impl Core {
     }
 
     fn segment(&mut self, segment: Segment, context: Opened) {
+        log::info!(
+            "voice: segment closed by {}: {} ms ({} ms speech){}",
+            if segment.truncated {
+                "max length"
+            } else {
+                "silence"
+            },
+            ms(segment.pcm.len()),
+            segment.speech_ms,
+            match (context.speaking, context.follow_up) {
+                (true, _) => ", while Ifa speaks",
+                (false, true) => ", in the listening window",
+                (false, false) => "",
+            }
+        );
         if context.speaking {
             if self.speaking {
                 self.stop_check(&segment, context.cold);
@@ -1783,11 +1922,13 @@ impl Core {
             if let Some(follow_up) = self.follow_up.take() {
                 if follow_up.wake.is_none() && context.at < follow_up.echo_until {
                     // Ifa's echo tail: ignored, the window stays open.
+                    log::info!("voice: segment ignored as Ifa's own echo");
                     self.follow_up = Some(follow_up);
                     self.settle();
                     return;
                 }
-                self.finish_follow_up(follow_up, segment);
+                let question = follow_up.answer;
+                self.invited(question, |core| core.finish_follow_up(follow_up, segment));
                 return;
             }
         }
@@ -1797,7 +1938,14 @@ impl Core {
         }
         if let Some(score) = self.accept(&segment, true) {
             self.set_state(VoiceState::Transcribing);
-            match self.wake.check(&segment) {
+            let started = Instant::now();
+            let checked = self.wake.check(&segment);
+            log::info!(
+                "voice: wake check in {} ms: {}",
+                started.elapsed().as_millis(),
+                wake_outcome(&checked)
+            );
+            match checked {
                 Ok(WakeMatch::Wake { command }) => {
                     self.last_error = None;
                     // « Ifa » compte pour un mot (retiré de la commande par le détecteur).
@@ -1832,7 +1980,9 @@ impl Core {
     /// ([`finish_follow_up`](Self::finish_follow_up)). A wake word with a command (a detector
     /// that transcribes) is verified like any segment first.
     fn wake_first(&mut self, segment: Segment) {
-        match self.wake.check(&segment) {
+        let checked = self.wake.check(&segment);
+        log::info!("voice: wake check (wake first): {}", wake_outcome(&checked));
+        match checked {
             Ok(WakeMatch::Wake { command }) if command.trim().is_empty() => {
                 self.last_error = None;
                 // Same « short » test as `finish_follow_up`.
@@ -1993,7 +2143,11 @@ impl Core {
                         text: answer.into(),
                         lang: lang_code(self.cfg.lang).into(),
                     }),
-                    None => self.emit(VoiceEvent::Rejected { score: 0.0 }),
+                    None => {
+                        self.emit(VoiceEvent::Rejected { score: 0.0 });
+                        // Not a short answer Ifa takes, not a voice refused: « not understood ».
+                        self.outcome.rejected = false;
+                    }
                 }
             }
             Err(e) => self.report(e),
@@ -2034,7 +2188,13 @@ impl Core {
             .and_then(|at| self.span(ptt.pcm.len(), at));
         let mut segment = Segment::whole(ptt.pcm, truncated);
         segment.speech_ms = ptt.speech_samples as u64 * 1000 / u64::from(SAMPLE_RATE);
-        self.finish_command(segment);
+        log::info!(
+            "voice: push-to-talk released{}: {} ms ({} ms speech)",
+            if truncated { " at max length" } else { "" },
+            ms(segment.pcm.len()),
+            segment.speech_ms
+        );
+        self.invited(false, |core| core.finish_command(segment));
         self.spoken = None;
     }
 
@@ -2066,20 +2226,40 @@ impl Core {
     /// without one: words said before it (maybe by another voice) never become the command.
     fn transcribe_command(&mut self, segment: &Segment, score: f32, after_wake: bool) {
         self.set_state(VoiceState::Transcribing);
-        match self
+        let started = Instant::now();
+        let transcribed = self
             .stt
-            .transcribe(&segment.pcm, self.cfg.lang, Some(WAKE_PROMPT))
-        {
+            .transcribe(&segment.pcm, self.cfg.lang, Some(WAKE_PROMPT));
+        let result = match &transcribed {
+            Ok(t) if t.trim().is_empty() => "empty".to_string(),
+            Ok(t) => format!("{} chars", t.chars().count()),
+            Err(e) => format!("error: {e}"),
+        };
+        log::info!(
+            "voice: transcribed {} ms of audio in {} ms: {result}",
+            ms(segment.pcm.len()),
+            started.elapsed().as_millis()
+        );
+        match transcribed {
             Ok(text) => {
                 self.last_error = None;
                 let spoken = words(&text).len();
                 let text = match match_prefix(&text, false) {
-                    WakeMatch::Stop => String::new(),
+                    WakeMatch::Stop => {
+                        // « Fa, stop » said in the window: an answer, nothing to report.
+                        self.outcome.passed = true;
+                        String::new()
+                    }
                     _ if after_wake => after_wake_word(&text).unwrap_or_default(),
                     WakeMatch::Wake { command } => command,
                     WakeMatch::None if words(&text) == words(WAKE_PROMPT) => String::new(),
                     WakeMatch::None => crate::wake::capped(text.trim()),
                 };
+                if text.is_empty() {
+                    log::info!(
+                        "voice: no command left in the transcript (wake word, stop or prompt only)"
+                    );
+                }
                 if !text.is_empty() && !self.too_many_words(&segment.pcm, spoken, score) {
                     let spoken = self.spoken.take();
                     self.emit(VoiceEvent::Utterance {
@@ -2098,12 +2278,35 @@ impl Core {
     /// jugée (trames au-dessus de [`Core::judge_floor`]) peut porter
     /// ([`MAX_WORDS_PER_SECOND`]).
     fn too_many_words(&mut self, pcm: &[f32], spoken: usize, score: f32) -> bool {
-        if spoken > max_words(voiced_samples(pcm, self.judge_floor)) {
+        let max = max_words(voiced_samples(pcm, self.judge_floor));
+        if spoken > max {
+            log::info!("voice: {spoken} words for voice that carries at most {max}");
             self.emit(VoiceEvent::Rejected { score });
             return true;
         }
         false
     }
+}
+
+/// A wake check's outcome for the log, without any text.
+fn wake_outcome(checked: &Result<WakeMatch, VoiceError>) -> String {
+    match checked {
+        Ok(WakeMatch::Wake { command }) if command.trim().is_empty() => "wake word alone".into(),
+        Ok(WakeMatch::Wake { command }) => {
+            format!(
+                "wake word with a command ({} chars)",
+                command.chars().count()
+            )
+        }
+        Ok(WakeMatch::Stop) => "stop".into(),
+        Ok(WakeMatch::None) => "no wake word".into(),
+        Err(e) => format!("error: {e}"),
+    }
+}
+
+/// Milliseconds of `samples` audio samples (logs).
+fn ms(samples: usize) -> u64 {
+    samples as u64 * 1000 / u64::from(SAMPLE_RATE)
 }
 
 /// Échantillons des trames de `pcm` au-dessus de `floor`.

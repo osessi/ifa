@@ -290,7 +290,10 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
       void service
         .start()
         .catch(() => {})
-        .then(() => resumeMeetingNotes(meetingDeps()))
+        .then(() => {
+          service.logModels();
+          return resumeMeetingNotes(meetingDeps());
+        })
         .catch((e) => log.warn('meeting notes not resumed:', e instanceof Error ? e.name : 'error'));
       dailyService.start();
       // Calendar meetings with a video link: the core may propose to record them.
@@ -470,6 +473,8 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   // memory, step 7), then handed to the agent. The answer is spoken (`legba/speech.ts`) at the end
   // of the turn (or its error, in a few words), as for a typed request.
   server.register('voice.utterance', async ({ text, lang, at, unverified }) => {
+    // Never the text: its length only.
+    log.info(`voice.utterance received (${text.length} chars${unverified ? ', unverified answer' : ''})`);
     appendAudit(db(), {
       actor: 'user',
       action: 'voice.utterance',

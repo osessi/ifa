@@ -330,6 +330,18 @@ describe('voice transcription in the bubble', () => {
   const heard: AgentInput = { kind: 'ui:heard', text: 'quel temps demain ?' };
   const routing: AgentEventMessage = { kind: 'state', turnId: 't2', state: 'routing' };
 
+  it('a command that gave nothing shows its hint alone, cleared by the next command', () => {
+    let s = run([ready, { kind: 'ui:voice_hint', text: fr.voice.notHeard.voice }]);
+    expect(s.voiceHint).toBe(fr.voice.notHeard.voice);
+    expect(bubbleVisible(s)).toBe(true);
+    expect(s.hideArmed).toBe(true);
+    s = run([heard], s);
+    expect(s.voiceHint).toBeNull();
+    // A running turn keeps its bubble.
+    s = run([routing, { kind: 'ui:voice_hint', text: fr.voice.notHeard.empty }], s);
+    expect(s.voiceHint).toBeNull();
+  });
+
   it('shows what was heard, then the agent answer below it', () => {
     let s = run([ready, heard]);
     expect(s.heard).toBe('quel temps demain ?');

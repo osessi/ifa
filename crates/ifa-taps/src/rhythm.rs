@@ -39,6 +39,10 @@ pub struct Rhythm {
     /// before it (the ringing tail of a slam re-triggers like knocks).
     bad: bool,
     busy_before: bool,
+    /// Groups dropped since the last [`take_dropped`](Self::take_dropped): busy background,
+    /// mixed with other sounds or badly spaced, too many or too few knocks, refused by the
+    /// knock filter (too faint, or a bounce).
+    dropped: [u32; 4],
 }
 
 impl Rhythm {
@@ -61,17 +65,26 @@ impl Rhythm {
             confidence: 1.0,
             bad: false,
             busy_before: false,
+            dropped: [0; 4],
         }
     }
 
     fn close(&mut self) -> Option<Group> {
         let n = (self.count as usize).min(4);
-        let ok = !self.bad
-            && !self.busy_before
-            && (2..=4).contains(&self.count)
+        let shaped = !self.bad && !self.busy_before && (2..=4).contains(&self.count);
+        let ok = shaped
             && self
                 .filter
                 .accept_group(&self.times[..n], &self.levels[..n], self.confidence);
+        if !ok && self.count > 0 {
+            let reason = match () {
+                _ if self.busy_before => 0,
+                _ if self.bad => 1,
+                _ if !shaped => 2,
+                _ => 3,
+            };
+            self.dropped[reason] += 1;
+        }
         let out = ok.then_some(Group {
             count: self.count as u8,
             confidence: self.confidence,
@@ -107,6 +120,12 @@ impl Rhythm {
 
     pub fn set_sensitivity(&mut self, s: f32) {
         self.filter = KnockFilter::new(s);
+    }
+
+    /// Groups dropped since the last call:
+    /// `[busy, mixed or badly spaced, wrong count, refused by the knock filter]`.
+    pub fn take_dropped(&mut self) -> [u32; 4] {
+        std::mem::take(&mut self.dropped)
     }
 
     /// Knocks in the group being formed.

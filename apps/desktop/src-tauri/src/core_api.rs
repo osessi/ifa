@@ -1250,6 +1250,19 @@ impl CoreApi {
         }
         // A turn that ends ends its screen session.
         let kind = ev.get("kind").and_then(Value::as_str);
+        match kind {
+            Some("done") => log::info!(
+                "agent: turn done ({} chars)",
+                ev.get("text")
+                    .and_then(Value::as_str)
+                    .map_or(0, |t| t.chars().count())
+            ),
+            Some("error") => log::info!(
+                "agent: turn error {}",
+                ev.get("code").and_then(Value::as_str).unwrap_or("?")
+            ),
+            _ => {}
+        }
         if matches!(kind, Some("done" | "error"))
             || ev.get("state").and_then(Value::as_str) == Some("done")
         {
@@ -2098,6 +2111,7 @@ impl InboundHandler for CoreApi {
             "voice.reply" => match crate::voice::reply_text(&params) {
                 Some(text) => match self.voice.get() {
                     Some(say) => {
+                        log::info!("brain reply to speak: {} chars", text.chars().count());
                         let listen = params.get("listenAfter") == Some(&Value::Bool(true))
                             && self
                                 .listen_gate()

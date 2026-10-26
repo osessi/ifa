@@ -2,7 +2,7 @@
 //! calibration, chacune enregistrée à part ; enfin empreinte, calibration et voix étrangères.
 //! With the step 2b wake models, five « Ifa » takes then teach the owner's wake verifier.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ifa_voice::calibration::{
     calibrate, one_breath_mixes, CalibrationError, CalibrationInput, VoiceProfile,
@@ -60,6 +60,9 @@ pub struct Phrase {
 pub struct EnrollCfg {
     /// Parole libre à entendre (VAD) : 30 s.
     pub target_speech_ms: u64,
+    /// Free speech enough for a good voiceprint when the owner ends the reading early
+    /// (« J'ai fini »): above the voiceprint's own 20 s minimum.
+    pub min_speech_ms: u64,
     /// Au-delà, abandon (trop de silence).
     pub max_free_ms: u64,
     /// Attente maximale d'une phrase d'essai.
@@ -80,6 +83,7 @@ impl Default for EnrollCfg {
     fn default() -> Self {
         Self {
             target_speech_ms: 30_000,
+            min_speech_ms: 24_000,
             max_free_ms: 120_000,
             phrase_timeout_ms: 30_000,
             silent_after_ms: 3_000,
@@ -91,6 +95,26 @@ impl Default for EnrollCfg {
             },
             captured_timeout: std::time::Duration::from_secs(300),
         }
+    }
+}
+
+/// The free reading, shared with the hub: speech heard so far, and the owner's « J'ai fini ».
+#[derive(Debug, Default)]
+pub struct Reading {
+    pub speech_ms: AtomicU64,
+    pub done: AtomicBool,
+}
+
+impl Reading {
+    /// « J'ai fini »: `Ok` when enough speech was heard (the reading ends at the next frame),
+    /// else the speech still missing, in ms.
+    pub fn finish(&self, min_speech_ms: u64) -> Result<(), u64> {
+        let heard = self.speech_ms.load(Ordering::Acquire);
+        if heard < min_speech_ms {
+            return Err(min_speech_ms - heard);
+        }
+        self.done.store(true, Ordering::Release);
+        Ok(())
     }
 }
 
@@ -329,6 +353,9 @@ fn wake_takes(
 
 /// Capture la parole libre puis chaque phrase, puis les prises « Ifa » quand `wake` (modèles
 /// de l'étape 2b) est là. Bloquant (fil de l'enrôlement) ; `cancel` est lu à chaque trame.
+/// The reading also ends once `reading.done` is set (enough speech checked by
+/// [`Reading::finish`]).
+#[allow(clippy::too_many_arguments)]
 pub fn capture(
     source: &mut dyn AudioSource,
     vad: &mut dyn ProbSource,
@@ -336,6 +363,7 @@ pub fn capture(
     mut wake: Option<EnrollWakeModels>,
     cfg: &EnrollCfg,
     cancel: &AtomicBool,
+    reading_state: &Reading,
     emit: &dyn Fn(EnrollEvent),
 ) -> Result<Captured, EnrollError> {
     let mut captured = Captured::default();
@@ -357,6 +385,10 @@ pub fn capture(
         if cancel.load(Ordering::Acquire) {
             return Err(EnrollError::Cancelled);
         }
+        if reading_state.done.load(Ordering::Acquire) {
+            log::info!("enrollment: reading ended by the owner after {speech_ms} ms of speech");
+            break;
+        }
         let frame = next(source, &mut gate)?;
         elapsed_ms += FRAME_MS;
         heard_anything |= frame.iter().any(|s| *s != 0.0);
@@ -376,6 +408,7 @@ pub fn capture(
         }
         if prob >= cfg.speech_prob {
             speech_ms += FRAME_MS;
+            reading_state.speech_ms.store(speech_ms, Ordering::Release);
             if (speech_ms / FRAME_MS).is_multiple_of(8) || speech_ms >= cfg.target_speech_ms {
                 emit(EnrollEvent::Progress {
                     speech_ms: speech_ms.min(cfg.target_speech_ms),
@@ -676,6 +709,7 @@ mod tests {
             None,
             &cfg(),
             &AtomicBool::new(false),
+            &Reading::default(),
             &|e| push(&log, e),
         )
         .unwrap();
@@ -801,6 +835,7 @@ mod tests {
             wake_models(false),
             &cfg(),
             &AtomicBool::new(false),
+            &Reading::default(),
             &|e| push(&log, e),
         )
         .unwrap();
@@ -838,6 +873,7 @@ mod tests {
             None,
             &cfg(),
             &AtomicBool::new(false),
+            &Reading::default(),
             &|_| {},
         )
         .unwrap();
@@ -895,6 +931,7 @@ mod tests {
             wake_models(false),
             &cfg(),
             &AtomicBool::new(false),
+            &Reading::default(),
             &|e| push(&log, e),
         )
         .unwrap();
@@ -922,6 +959,7 @@ mod tests {
             wake_models(true),
             &cfg(),
             &AtomicBool::new(false),
+            &Reading::default(),
             &|e| push(&log, e),
         )
         .unwrap();
@@ -955,6 +993,7 @@ mod tests {
             None,
             &cfg(),
             &AtomicBool::new(false),
+            &Reading::default(),
             &|e| push(&log, e),
         )
         .unwrap();
@@ -977,6 +1016,7 @@ mod tests {
             None,
             &cfg(),
             &AtomicBool::new(false),
+            &Reading::default(),
             &|_| {},
         )
         .unwrap_err();
@@ -993,6 +1033,7 @@ mod tests {
             None,
             &cfg(),
             &AtomicBool::new(false),
+            &Reading::default(),
             &|_| {},
         )
         .unwrap_err();
@@ -1009,10 +1050,49 @@ mod tests {
             None,
             &cfg(),
             &AtomicBool::new(true),
+            &Reading::default(),
             &|_| {},
         )
         .unwrap_err();
         assert_eq!(err, EnrollError::Cancelled);
+    }
+
+    #[test]
+    fn i_am_done_ends_the_reading_only_with_enough_speech() {
+        let reading = Reading::default();
+        reading.speech_ms.store(10_000, Ordering::Release);
+        assert_eq!(reading.finish(24_000), Err(14_000));
+        assert!(!reading.done.load(Ordering::Acquire));
+        reading.speech_ms.store(24_000, Ordering::Release);
+        assert_eq!(reading.finish(24_000), Ok(()));
+
+        // Ended early: the phrases follow at once, the free speech is what was heard.
+        let mut frames = voiced(20);
+        frames.extend(quiet(10));
+        frames.extend(voiced(40));
+        frames.extend(quiet(40));
+        frames.extend(voiced(15));
+        frames.extend(quiet(40));
+        let (log, push) = events();
+        let done = Reading::default();
+        done.done.store(true, Ordering::Release);
+        let captured = capture(
+            &mut Frames(frames.into()),
+            &mut LoudIsSpeech,
+            &phrases(),
+            None,
+            &cfg(),
+            &AtomicBool::new(false),
+            &done,
+            &|e| push(&log, e),
+        )
+        .unwrap();
+        assert!(captured.free.is_empty());
+        assert_eq!(captured.commands.len(), 1);
+        assert_eq!(
+            log.into_inner().unwrap().last(),
+            Some(&EnrollEvent::Captured)
+        );
     }
 
     struct ToneSynth(Vec<String>);

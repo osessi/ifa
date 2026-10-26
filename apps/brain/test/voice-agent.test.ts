@@ -66,7 +66,8 @@ describe('voix → agent → voix', () => {
     await until(() => replies(b).length > 0, 'voice reply');
     expect(ofTurn(b, turnIds(b)[0]!).at(-1)).toMatchObject({ kind: 'error', code: 'no_model' });
     expect(replies(b)).toEqual([{ text: AGENT_VOICE_ERRORS_FR.no_model }]);
-    for (const text of Object.values(AGENT_VOICE_ERRORS_FR)) expect(text.length).toBeLessThanOrEqual(80);
+    // Short enough to say in one breath; the no-model one also says where to fix it.
+    for (const text of Object.values(AGENT_VOICE_ERRORS_FR)) expect(text.length).toBeLessThanOrEqual(90);
   });
 
   it('written_request_is_also_spoken_when_voice_replies_are_on', async () => {
