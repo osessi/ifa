@@ -1,4 +1,6 @@
+import { useRef, useState } from 'react';
 import fr from '../../i18n/fr.json';
+import { DemoTour } from '../../demo/DemoTour';
 import { BrandMark } from '../../ui/BrandMark';
 import { Button } from '../../ui/Button';
 import { SettingRow, SettingsGroup } from '../../ui/Group';
@@ -33,6 +35,8 @@ const LINKS = [
 
 /** « À propos »: version, licence, links, privacy, and the credits of what Ifa is built on. */
 export function About() {
+  const [demo, setDemo] = useState(false);
+  const launch = useRef<HTMLButtonElement>(null);
   return (
     <>
       <div className="about-head">
@@ -43,6 +47,16 @@ export function About() {
         <UpdateRow />
         <SettingRow id="about.licence" label={t.licence} control={<span className="row-value">{t.licenceValue}</span>} />
         <SettingRow id="about.privacy" label={t.privacy} hint={t.privacyHint} control={null} />
+        <SettingRow
+          id="about.demo"
+          label={t.demo.label}
+          hint={t.demo.hint}
+          control={
+            <Button variant="secondary" ref={launch} onClick={() => setDemo(true)} aria-describedby="about.demo-label">
+              {t.demo.launch}
+            </Button>
+          }
+        />
       </SettingsGroup>
       <SettingsGroup id="about.links" title={t.links}>
         {LINKS.map((l) => (
@@ -65,6 +79,14 @@ export function About() {
         ))}
         <SettingRow id="about.components" label={t.components} hint={`${COMPONENTS.join(', ')}. ${t.componentsLicences}`} control={null} />
       </SettingsGroup>
+      {demo && (
+        <DemoTour
+          onExit={() => {
+            setDemo(false);
+            launch.current?.focus();
+          }}
+        />
+      )}
     </>
   );
 }

@@ -104,6 +104,11 @@
       "components": "Composants",
       "componentsLicences": "Licences permissives (MIT, ISC, BSD, Apache 2.0), vérifiées à chaque version.",
       "licenceUnconfirmed": "Licence à confirmer",
+      "demo": {
+        "label": "Démo",
+        "hint": "Une visite guidée avec des données inventées. Rien n’est lu ni enregistré.",
+        "launch": "Lancer la démo"
+      },
       "updates": {
         "label": "Mises à jour",
         "check": "Rechercher des mises à jour",
@@ -2132,6 +2137,71 @@
     "shortcut": {
       "label": "Capturer une zone",
       "hint": "Choisissez une zone de l’écran, puis collez-la, copiez-la, annotez-la ou posez une question à Ifa."
+    }
+  },
+  "demo": {
+    "title": "Démo d’Ifa",
+    "badge": "Démo · données inventées",
+    "notice": "Rien n’est lu ni enregistré, aucune clé ni aucun modèle n’est utilisé.",
+    "exit": "Quitter la démo",
+    "back": "Précédent",
+    "next": "Suivant",
+    "pause": "Pause",
+    "play": "Reprendre",
+    "step": "Étape {n} sur {total}",
+    "you": "Vous",
+    "beats": {
+      "orb": {
+        "title": "Voici Ifa",
+        "say": "Bonjour, je suis Ifa. Je vis dans cet orbe, toujours à portée de main, et je ne regarde que ce que vous me montrez."
+      },
+      "ask": {
+        "title": "Demandez, Ifa répond",
+        "you": "Qu’ai-je prévu demain ?",
+        "say": "Demain à 15 h, vous voyez Koffi pour le devis du site d’Awa. Voulez-vous un rappel une heure avant ?"
+      },
+      "dictation": {
+        "title": "Dictez dans toutes vos apps",
+        "say": "Maintenez la touche de dictée et parlez : le texte s’écrit là où se trouve votre curseur.",
+        "field": "Message",
+        "text": "Bonjour Awa, je vous envoie le devis corrigé ce soir. Bonne journée !"
+      },
+      "meeting": {
+        "title": "Notes de réunion",
+        "say": "Ifa écoute la réunion, puis vous donne un résumé, les décisions et les tâches de chacun.",
+        "name": "Point sur le site d’Awa",
+        "summary": "Awa valide la maquette. Koffi livre la version finale vendredi.",
+        "decisionsLabel": "Décisions",
+        "decision": "Mise en ligne le lundi 3 novembre.",
+        "tasksLabel": "Tâches",
+        "task1": "Koffi : envoyer la facture",
+        "task2": "Awa : fournir les photos de la boutique"
+      },
+      "drop": {
+        "title": "Donnez un fichier à Ifa",
+        "say": "Glissez un fichier sur l’orbe : Ifa le lit, le résume et le range.",
+        "chip": "Rangé dans Documents/Factures"
+      },
+      "zone": {
+        "title": "Capturez une zone de l’écran",
+        "say": "Entourez une partie de l’écran, puis collez-la, annotez-la ou posez une question.",
+        "screen": "Devis n° 2026-118 · Total TTC 1 656 €",
+        "you": "Le total est-il juste ?",
+        "answer": "Oui : 1 200 € et 180 € font 1 380 € hors taxes, soit 1 656 € TTC."
+      },
+      "call": {
+        "title": "Sachez qui vous appelle",
+        "say": "Ifa annonce l’appel. Dites « Ifa, décroche » pour répondre sans toucher l’ordinateur.",
+        "caller": "Awa Mensah"
+      },
+      "vitals": {
+        "title": "L’orbe sent la machine",
+        "say": "Quand l’ordinateur chauffe, peine ou manque de batterie, l’orbe le montre. Survolez-le pour savoir pourquoi."
+      },
+      "end": {
+        "title": "Fin de la démo",
+        "say": "Rien de ce que vous venez de voir n’a été enregistré. Vous pouvez quitter la démo."
+      }
     }
   }
 }

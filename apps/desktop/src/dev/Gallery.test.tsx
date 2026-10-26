@@ -17,6 +17,9 @@ vi.stubGlobal(
 HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
   this.open = true;
 };
+HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
+  this.open = false;
+};
 
 const { Gallery } = await import('./Gallery');
 const { invoke } = await import('@tauri-apps/api/core');

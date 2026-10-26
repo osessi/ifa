@@ -1,0 +1,141 @@
+/* The guided tour: a modal sheet over the settings window. Every value is a token. */
+
+.demo-tour {
+  display: flex;
+  flex-direction: column;
+  width: min(720px, calc(100vw - 2 * var(--space-6)));
+  max-height: calc(100vh - 2 * var(--space-6));
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-2);
+}
+
+.demo-tour::backdrop {
+  background: var(--scrim);
+}
+
+.demo-head,
+.demo-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+
+.demo-head {
+  border-bottom: var(--hairline) solid var(--line);
+}
+
+.demo-foot {
+  justify-content: flex-end;
+  border-top: var(--hairline) solid var(--line);
+}
+
+.demo-notice,
+.demo-step {
+  flex: 1;
+  color: var(--text-2);
+  font: var(--text-footnote);
+}
+
+.demo-stage {
+  display: grid;
+  grid-template-columns: 160px 1fr;
+  grid-template-areas:
+    'orb band'
+    'orb text';
+  gap: var(--space-4) var(--space-6);
+  padding: var(--space-6);
+  overflow: auto;
+}
+
+.demo-orb {
+  grid-area: orb;
+  width: 160px;
+  height: 160px;
+}
+
+.demo-band {
+  grid-area: band;
+  position: relative;
+  isolation: isolate;
+}
+
+/* The band fills its own window; here it fills its frame. */
+.demo-band .band {
+  position: absolute;
+}
+
+.demo-text {
+  grid-area: text;
+  min-width: 0;
+}
+
+.demo-text h2 {
+  margin: 0 0 var(--space-2);
+  font: var(--text-title3);
+}
+
+.demo-say {
+  margin: 0 0 var(--space-4);
+}
+
+.demo-you {
+  color: var(--text-2);
+}
+
+.demo-note,
+.demo-screen {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+}
+
+.demo-note h3 {
+  margin: 0 0 var(--space-1);
+  font: var(--text-headline);
+}
+
+.demo-note h4 {
+  margin: var(--space-3) 0 var(--space-1);
+  color: var(--text-2);
+  font: var(--text-footnote);
+}
+
+.demo-note p,
+.demo-note ul {
+  margin: 0;
+}
+
+.demo-screen {
+  position: relative;
+  width: 320px;
+  height: 140px;
+  padding: 0;
+}
+
+.demo-screen p {
+  margin: 0;
+  padding: var(--space-6) var(--space-4);
+}
+
+.demo-screen svg {
+  position: absolute;
+  inset: 0;
+}
+
+.demo-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--text-2);
+  font: var(--text-footnote);
+}
+
+.demo-field textarea {
+  resize: none;
+  font: var(--text-body);
+}

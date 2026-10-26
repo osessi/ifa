@@ -131,6 +131,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
 
   { id: 'about.version', section: 'about', label: fr.settings.about.versionLabel, keywords: ['version', 'mise à jour'] },
   { id: 'about.updates', section: 'about', label: fr.settings.about.updates.label, hint: fr.settings.about.updates.idle, keywords: ['mise à jour', 'nouvelle version', 'installer', 'quoi de neuf'] },
+  { id: 'about.demo', section: 'about', label: fr.settings.about.demo.label, hint: fr.settings.about.demo.hint, keywords: ['démo', 'démonstration', 'visite guidée', 'essayer', 'découvrir'] },
   { id: 'about.privacy', section: 'about', label: fr.settings.about.privacy, hint: fr.settings.about.privacyHint, keywords: ['télémétrie', 'données', 'confidentialité'] },
   { id: 'about.licence', section: 'about', label: fr.settings.about.licence, hint: fr.settings.about.licenceValue, keywords: ['licence', 'libre', 'open source'] },
   { id: 'about.links', section: 'about', label: fr.settings.about.links, hint: fr.settings.about.supportHint, keywords: ['site', 'code source', 'GitHub', 'soutenir', 'don', 'café'] },

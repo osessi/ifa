@@ -38,6 +38,7 @@ import { ZoneEditorView, type ZoneState } from '../zone/ZoneEditor';
 import { ZoneSelection } from '../zone/ZoneOverlay';
 import { LONG, answers, fakeAnswer, now } from './fixtures';
 import { OwnerReview } from './OwnerReview';
+import { DemoTour } from '../demo/DemoTour';
 import './gallery.css';
 
 // The gallery never talks to the core: every command answers from the fixtures, events stay in this page.
@@ -77,6 +78,7 @@ const PAGES: Record<string, Page> = {
   drop: { label: 'Orbe · fichier donné', size: null },
   owner: { label: 'Retours visuels (couronne, menu, toast…)', size: null },
   zone: { label: 'Capture de zone · sélection', size: null },
+  demo: { label: 'Démo guidée', size: null },
   'zone-editor': { label: 'Capture de zone · éditeur', size: [720, 560] },
   ...Object.fromEntries(SETUP_STEPS.map((s): [string, Page] => [`setup:${s}`, { label: `Assistant · ${s}`, size: [720, 640] }])),
   settings: { label: fr.prefs.title, size: [800, 620] },
@@ -153,6 +155,8 @@ export function Gallery() {
           <OrbDrop eyes={eyes} rest={rest} />
         ) : page === 'owner' ? (
           <OwnerReview eyes={eyes} rest={rest} />
+        ) : page === 'demo' ? (
+          <DemoTour onExit={() => setPage('components')} />
         ) : page === 'zone' ? (
           <ZoneSelections />
         ) : (
