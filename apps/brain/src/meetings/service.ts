@@ -324,11 +324,12 @@ export function renameSpeaker(id: string, speaker: string, name: string, deps: M
     [speaker]: clean,
   };
   deps.db.raw.prepare('UPDATE meetings SET names_json = ? WHERE id = ?').run(JSON.stringify(names), id);
-  // Only the parts still remembered: a part the owner forgot (its link gone, or going) is never written again.
+  // Only the parts still remembered: a part the owner forgot (its link gone, or going) is never written again. A part
+  // stored before its lines were recorded (-1) keeps its episode as it is: rewriting it could bring a forgotten part back.
   const live = deps.db.raw
     .prepare(
       `SELECT l.episode_id AS e, l.line_from AS lineFrom, l.line_to AS lineTo FROM meeting_episodes l JOIN episodes e ON e.id = l.episode_id
-       WHERE l.meeting_id = ? AND e.forget_at IS NULL`,
+       WHERE l.meeting_id = ? AND e.forget_at IS NULL AND l.line_from >= 0`,
     )
     .all(id) as { e: string; lineFrom: number; lineTo: number }[];
   if (live.length > 0) {

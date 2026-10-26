@@ -352,6 +352,21 @@ describe('meeting notes', () => {
     expect(t.forgotten.at(-1)).toContain(parts[1]!.id);
   });
 
+  it('a part stored before 0014 is never rewritten by a rename', async () => {
+    const t = env();
+    const lines = Array.from({ length: 20 }, (_, i) => ({ speaker: 'p1' as const, start: i, end: i + 1, text: `ligne ${i} ${'b'.repeat(1990)}` }));
+    await ingestMeeting(ready({ lines }), t.deps).done;
+    const parts = episodes(t.db);
+    // Links as migration 0014 leaves them (lines unknown); the owner forgot the first part.
+    t.db.raw.prepare('UPDATE meeting_episodes SET line_from = -1, line_to = -1').run();
+    t.db.raw.prepare('DELETE FROM episodes WHERE id = ?').run(parts[0]!.id);
+    expect(renameSpeaker(ready().id, 'p1', 'Paul', t.deps)).toBe(true);
+    expect(t.forgotten).toEqual([]);
+    expect(episodes(t.db).map((e) => e.id)).toEqual(parts.slice(1).map((e) => e.id));
+    expect(episodes(t.db).some((e) => e.content.includes('ligne 0 '))).toBe(false);
+    expect(getMeeting(t.db, ready().id)!.speakers).toContainEqual({ id: 'p1', name: 'Paul' });
+  });
+
   it('delete_forgets_everything', async () => {
     const t = env();
     await ingestMeeting(ready(), t.deps).done;
