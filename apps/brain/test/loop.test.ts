@@ -249,11 +249,13 @@ describe('runTurn', () => {
   it('complex_offline_falls_back_to_general', async () => {
     const complex = new FakeModel([new ModelError('offline', 'injoignable')]);
     const general = new FakeModel([say('Voici.')]);
+    // A complex model distinct from the general one (the economique preset uses one model for both).
+    const roles = { ...ECO, complex: { provider: 'deepseek' as const, model: 'deepseek-v4-pro' } };
     const h = agentHarness({
       dir: tmp(),
-      settings: { 'models.roles': ECO },
+      settings: { 'models.roles': roles },
       keys: KEYS,
-      cloud: { [GENERAL]: general, [`deepseek/${ECO.complex!.model}`]: complex },
+      cloud: { [GENERAL]: general, [`deepseek/${roles.complex.model}`]: complex },
       local: new FakeModel([], { kind: 'local' }),
       classify: 'complex',
     });

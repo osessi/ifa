@@ -14,6 +14,7 @@ import { readLocalPrefs, selectTier } from './models/local/tiers.js';
 import { settingsFromDb } from './tools/registry.js';
 import { AgentClosedError, AgentService, type AgentServiceOptions } from './agent/service.js';
 import { CATALOG } from './models/catalog.js';
+import { OpenRouterCatalog } from './models/openrouter.js';
 import { applyPreset } from './models/roles.js';
 import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
@@ -449,6 +450,14 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     entries: CATALOG.map((e) => ({ ...e, roles: [...e.roles] })),
     presets: Object.fromEntries(PRESET_IDS.map((id) => [id, applyPreset(id)])),
   }));
+  const openRouter = new OpenRouterCatalog(deps.fetch);
+  server.register('models.openrouter_catalog', async () => {
+    try {
+      return { models: await openRouter.list() };
+    } catch {
+      throw new RpcError(ErrorCode.Internal, 'OpenRouter unreachable');
+    }
+  });
   server.register('usage.summary', async ({ days }) => ({ rows: usageSummary(db(), days) }));
 
   // Memory window (the core checks the owner's unlock first). Lists stay under the 1 MB frame.

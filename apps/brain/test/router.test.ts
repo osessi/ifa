@@ -98,8 +98,8 @@ describe('route', () => {
       expect(r.reason).toBe('classified');
     }
     // Les libellés attendus du préréglage, lus dans le catalogue.
-    expect(catalogId(preset.general).label).toBe('DeepSeek V4 Flash');
-    expect(catalogId(preset.complex).label).toBe('DeepSeek V4 Pro');
+    expect(catalogId(preset.general).label).toBe('DeepSeek V4.1 Flash');
+    expect(catalogId(preset.complex).label).toBe('DeepSeek V4.1 Flash');
   });
 
   it('complex_falls_back_to_general_then_local', async () => {

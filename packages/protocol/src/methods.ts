@@ -161,6 +161,21 @@ export const methods = {
       presets: z.record(z.string(), z.unknown()),
     }),
   },
+  // OpenRouter's public model list (tool-capable models only), cached a day by the brain.
+  'models.openrouter_catalog': {
+    params: noParams,
+    result: z.object({
+      models: z.array(
+        z.object({
+          id: z.string(),
+          label: z.string(),
+          vision: z.boolean(),
+          priceInPerM: z.number().nullable(),
+          priceOutPerM: z.number().nullable(),
+        }),
+      ),
+    }),
+  },
   // Bibliothèque des modèles locaux (Task 8) : rien n'est téléchargé sans cette demande de
   // l'utilisateur ; progression par la notification `models.local.progress`.
   'models.local.library': {
