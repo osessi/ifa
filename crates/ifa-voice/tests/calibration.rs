@@ -722,7 +722,7 @@ fn other_voice_windows_raise_the_window_threshold() {
 fn an_older_profile_gets_the_default_window_threshold() {
     let mut v1 = b"IFVP".to_vec();
     v1.push(1);
-    for t in [0.62f32, 0.35, 0.52] {
+    for t in [0.60f32, 0.35, 0.52] {
         v1.extend_from_slice(&t.to_le_bytes());
     }
     v1.extend_from_slice(&print().to_bytes());
@@ -730,7 +730,7 @@ fn an_older_profile_gets_the_default_window_threshold() {
     assert_eq!(
         profile.thresholds,
         Thresholds {
-            accept: 0.62,
+            accept: 0.60,
             window: WINDOW_THRESHOLD,
             stop: 0.35,
             follow_up_floor: 0.52,
@@ -751,4 +751,21 @@ fn an_older_profile_gets_the_default_window_threshold() {
     let profile = VoiceProfile::from_bytes(&v2).unwrap();
     assert_eq!(profile.thresholds.window, WINDOW_THRESHOLD);
     assert_eq!(profile.wake_verifier, Some(verifier(0.42)));
+}
+
+/// An old profile whose acceptance was raised by another voice (its windows ≤ accept − 0.10)
+/// keeps the window threshold 0.05 above them: accept 0.68 → 0.63; 0.60 → the default.
+#[test]
+fn an_older_profile_raised_by_another_voice_keeps_its_window_margin() {
+    for (accept, window) in [(0.60f32, WINDOW_THRESHOLD), (0.68, 0.63), (0.70, 0.65)] {
+        let mut v1 = b"IFVP".to_vec();
+        v1.push(1);
+        for t in [accept, 0.35, 0.52] {
+            v1.extend_from_slice(&t.to_le_bytes());
+        }
+        v1.extend_from_slice(&print().to_bytes());
+        let t = VoiceProfile::from_bytes(&v1).unwrap().thresholds;
+        assert!(close(t.window, window), "{accept}: {t:?}");
+        assert!(t.is_valid());
+    }
 }

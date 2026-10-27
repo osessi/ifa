@@ -217,8 +217,13 @@ impl VoiceProfile {
             accept: f(0),
             stop: f(1),
             follow_up_floor: f(2),
-            // A profile from before the window threshold gets the default.
-            window: if has_window { f(3) } else { WINDOW_THRESHOLD },
+            // A profile from before the window threshold: what its calibration guaranteed. Its
+            // acceptance threshold stayed IMPOSTOR_MARGIN above the other voices' windows.
+            window: if has_window {
+                f(3)
+            } else {
+                old_profile_window(f(0))
+            },
         };
         if !thresholds.is_valid() {
             return Err(invalid("seuils hors bornes"));
@@ -245,6 +250,15 @@ impl VoiceProfile {
             wake_verifier,
         })
     }
+}
+
+/// Window threshold of a profile stored before it existed (versions 1 and 2): the default, or
+/// [`FLOOR_IMPOSTOR_MARGIN`] above the other voices' windows its acceptance threshold `accept`
+/// was raised over (`accept − IMPOSTOR_MARGIN`), never above `accept`.
+fn old_profile_window(accept: f32) -> f32 {
+    WINDOW_THRESHOLD
+        .max(accept - IMPOSTOR_MARGIN + FLOOR_IMPOSTOR_MARGIN)
+        .min(accept)
 }
 
 /// Phrases d'essai enregistrées après la parole libre (16 kHz mono), et voix étrangères.
@@ -306,6 +320,8 @@ pub enum CalibrationError {
     WeakVoice { mean: f32 },
     #[error("marge trop mince entre votre voix et d'autres voix (seuil {accept:.2}, autre voix {impostor:.2})")]
     ThinMargin { accept: f32, impostor: f32 },
+    #[error("marge trop mince entre votre voix et d'autres voix sur 1 s (seuil des fenêtres {window:.2}, autre voix {impostor:.2})")]
+    ThinWindowMargin { window: f32, impostor: f32 },
     #[error(transparent)]
     Voice(#[from] VoiceError),
 }
@@ -599,8 +615,8 @@ pub fn calibrate(
             percentile(&windows, 0.05)
         };
         if window > accept || window > owner_window_low {
-            return Err(CalibrationError::ThinMargin {
-                accept: window,
+            return Err(CalibrationError::ThinWindowMargin {
+                window,
                 impostor: max_impostor_window,
             });
         }

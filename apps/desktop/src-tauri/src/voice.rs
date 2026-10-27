@@ -1599,7 +1599,7 @@ fn enroll_error_code(e: &enroll::EnrollError) -> &'static str {
             C::PhraseCount { .. } => ENROLL_PHRASE_COUNT,
             C::TooShort { .. } => ENROLL_TOO_SHORT,
             C::WeakVoice { .. } => ENROLL_WEAK_VOICE,
-            C::ThinMargin { .. } => ENROLL_THIN_MARGIN,
+            C::ThinMargin { .. } | C::ThinWindowMargin { .. } => ENROLL_THIN_MARGIN,
             C::Voice(v) => voice(v),
         },
     }

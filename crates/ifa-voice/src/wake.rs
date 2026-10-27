@@ -33,23 +33,19 @@ const DETECT_SAMPLES: usize = 2 * SAMPLE_RATE as usize;
 const TRANSCRIPTION_VARIANTS: &[(&str, &[&str])] = &[
     (
         "ifa",
-        &["i fa", "y fa", "yfa", "if a", "ifah", "hifa", "iffa"],
+        &[
+            "i fa", "y fa", "yfa", "if a", "ifah", "hifa", "iffa", "he ifa", "hey ifa",
+        ],
     ),
     ("he fa", &["hey fa", "eh fa", "et fa"]),
 ];
 
 /// Variants taken only when whisper marks a pause right after them (« Il fa, quelle heure
-/// est-il ? ») and a command follows: alone or run on (« il fa beau »), they are « il fait »
-/// misheard.
+/// est-il ? ») and at least [`PAUSED_MIN_WORDS`] words follow: alone, run on (« il fa beau »)
+/// or before a word or two (« Il fa, euh. »), they are « il fait » misheard. Never a wake word
+/// in front of a short answer taken without the voiceprint ([`closed_answer`]).
 const PAUSED_VARIANTS: &[(&str, &[&str])] = &[("ifa", &["il fa"])];
-
-/// Interjections whisper may put before the wake word (« Euh, Ifa… », « Oh Ifa »), skipped
-/// before matching it; at most [`MAX_FILLERS`] of them. Not « dis »: « Dis Ifa » is a sentence
-/// about Ifa as often as a call.
-const LEADING_FILLERS: &[&str] = &[
-    "euh", "heu", "hum", "hm", "oh", "ah", "eh", "he", "hey", "ok", "okay",
-];
-const MAX_FILLERS: usize = 2;
+const PAUSED_MIN_WORDS: usize = 3;
 
 /// Interruption telle que whisper l'entend (« Fa, stop » rendu « Vastop », « Vastob. »,
 /// « Vastopes. »), en plus de « fa stop » et de « <mot d'éveil> stop ».
@@ -245,13 +241,17 @@ impl Matcher {
         }
     }
 
-    /// Command after a wake word starting at `tokens[0]` of `text`, if one does.
-    fn wake_at(&self, text: &str, tokens: &[Token]) -> Option<String> {
+    /// Command after a wake word starting at `tokens[0]` of `text`, if one does; `paused`: also
+    /// the [`PAUSED_VARIANTS`].
+    fn wake_at(&self, text: &str, tokens: &[Token], paused: bool) -> Option<String> {
         if let Some(f) = self.wake.iter().find(|f| starts_with(tokens, f)) {
             return Some(capped(rest_after(text, &tokens[f.len() - 1])));
         }
+        if !paused {
+            return None;
+        }
         self.paused.iter().find_map(|f| {
-            if !starts_with(tokens, f) || tokens.len() == f.len() {
+            if !starts_with(tokens, f) || tokens.len() < f.len() + PAUSED_MIN_WORDS {
                 return None;
             }
             let end = tokens[f.len() - 1].end;
@@ -280,6 +280,10 @@ impl Matcher {
     }
 
     fn match_prefix(&self, text: &str, speaking: bool) -> WakeMatch {
+        self.match_prefix_with(text, speaking, true)
+    }
+
+    fn match_prefix_with(&self, text: &str, speaking: bool, paused: bool) -> WakeMatch {
         let text = self.strip_echo(text);
         let tokens = tokenize(text);
         if tokens.is_empty() {
@@ -295,14 +299,7 @@ impl Matcher {
                 WakeMatch::None
             };
         }
-        // The wake word first, or after a filler or two (« Euh, Ifa »).
-        let fillers = tokens
-            .iter()
-            .take(MAX_FILLERS)
-            .take_while(|t| LEADING_FILLERS.contains(&t.word.as_str()))
-            .count();
-        (0..=fillers)
-            .find_map(|i| self.wake_at(text, &tokens[i..]))
+        self.wake_at(text, &tokens, paused)
             .map_or(WakeMatch::None, |command| WakeMatch::Wake { command })
     }
 
@@ -340,7 +337,7 @@ impl Matcher {
         if rest.is_empty() {
             return format!("only the prompt echoed ({all} words)");
         }
-        match (1..rest.len()).find(|&i| self.wake_at(text, &rest[i..]).is_some()) {
+        match (1..rest.len()).find(|&i| self.wake_at(text, &rest[i..], true).is_some()) {
             Some(i) => format!("wake word after {i} other words ({} words)", rest.len()),
             None => format!("no wake word in {} words", rest.len()),
         }
@@ -455,7 +452,9 @@ pub const CLOSED_ANSWERS: [&str; 8] = [
 /// The closed-set answer `text` is (a wake word in front is dropped; case, accents and
 /// punctuation ignored), if any. "Fa, stop" is an interruption, not an answer.
 pub fn closed_answer(text: &str) -> Option<&'static str> {
-    let text = match match_prefix(text, false) {
+    // Taken without the voiceprint: the wake word only in its plain forms.
+    let strict = Matcher::new(&WakeWords::default()).match_prefix_with(text, false, false);
+    let text = match strict {
         WakeMatch::Wake { command } => command,
         WakeMatch::Stop => return None,
         WakeMatch::None => text.to_string(),
@@ -525,7 +524,7 @@ impl WakeDetector for TranscriptWake {
                 Ok(confirmed.map_or(WakeMatch::None, |command| WakeMatch::Wake { command }))
             }
             WakeMatch::None if !self.speaking => {
-                log::info!("wake: {}", self.matcher.miss_reason(&text));
+                log::debug!("wake: {}", self.matcher.miss_reason(&text));
                 Ok(WakeMatch::None)
             }
             other => Ok(other),
@@ -1395,6 +1394,9 @@ mod closed_answer_tests {
             "ouvre",
             "",
             "non merci",
+            // Not a plain wake word: no short answer without the voiceprint.
+            "Il fa, dans dix minutes",
+            "Euh, Ifa, oui",
         ] {
             assert_eq!(closed_answer(other), None, "{other}");
         }

@@ -84,15 +84,11 @@ fn matcher_accepts_variants() {
         ("Ifah, ouvre mes documents.", "ouvre mes documents."),
         ("Hifa, ouvre", "ouvre"),
         ("Iffa ouvre", "ouvre"),
-        // « Il fa » only with a pause mark and a command after it.
+        // « Il fa » only with a pause mark and three words or more after it.
         ("Il fa, quelle heure est-il ?", "quelle heure est-il ?"),
         ("Il fa. Ouvre mes documents.", "Ouvre mes documents."),
-        // An interjection or two before the wake word.
-        ("Euh, Ifa, quelle heure est-il ?", "quelle heure est-il ?"),
-        ("Oh Ifa, ouvre", "ouvre"),
         ("Hé Ifa, ouvre", "ouvre"),
-        ("Euh… hum, Ifa ouvre", "ouvre"),
-        ("Ok Ifa.", ""),
+        ("Hey Ifa ouvre", "ouvre"),
         // Mot d'éveil seul : commande vide.
         ("Ifa.", ""),
         ("Hé Fa !", ""),
@@ -133,6 +129,13 @@ fn matcher_rejects_ordinary_french() {
         "Ah bon ?",
         "Ok, merci.",
         "Euh euh euh Ifa, ouvre",
+        // Interjections before the wake word are not skipped (the word-rate check counts
+        // from the wake word).
+        "Euh, Ifa, quelle heure est-il ?",
+        "Oh Ifa, ouvre",
+        "Il fa, euh.",
+        "Il fa, ouvre.",
+        "Il fa, plus tard",
         "Effacer If a",
         "Et fais ça.",
         "Et face à la mer.",
