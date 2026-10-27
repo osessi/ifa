@@ -327,12 +327,49 @@ impl Matcher {
         })
     }
 
+    /// Why `text` gave no wake word, without a word of it (logged): empty, the prompt echoed,
+    /// the wake word later in the sentence, or none at all; word counts only.
+    fn miss_reason(&self, text: &str) -> String {
+        let all = tokenize(text).len();
+        let rest = tokenize(self.strip_echo(text));
+        if all == 0 {
+            return "empty transcript".into();
+        }
+        if rest.is_empty() {
+            return format!("only the prompt echoed ({all} words)");
+        }
+        match (1..rest.len()).find(|&i| self.wake_at(text, &rest[i..]).is_some()) {
+            Some(i) => format!("wake word after {i} other words ({} words)", rest.len()),
+            None => format!("no wake word in {} words", rest.len()),
+        }
+    }
+
     /// Commande d'une transcription complète si elle commence bien par le mot d'éveil.
     fn confirmed_command(&self, transcript: &str) -> Option<String> {
         match self.match_prefix(transcript, false) {
             WakeMatch::Wake { command } => Some(command),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod miss_reason_tests {
+    use super::{Matcher, WakeWords};
+
+    #[test]
+    fn miss_reasons_hold_counts_never_words() {
+        let m = Matcher::new(&WakeWords::default());
+        assert_eq!(m.miss_reason("  ... "), "empty transcript");
+        assert_eq!(
+            m.miss_reason("Ifa. Hé Fa."),
+            "only the prompt echoed (3 words)"
+        );
+        assert_eq!(
+            m.miss_reason("Dis Ifa, ouvre"),
+            "wake word after 1 other words (3 words)"
+        );
+        assert_eq!(m.miss_reason("Il fait beau."), "no wake word in 3 words");
     }
 }
 
@@ -459,10 +496,16 @@ impl WakeDetector for TranscriptWake {
                 let full = self
                     .command
                     .transcribe(&seg.pcm, Lang::Fr, Some(WAKE_PROMPT))?;
-                Ok(self
-                    .matcher
-                    .confirmed_command(&full)
-                    .map_or(WakeMatch::None, |command| WakeMatch::Wake { command }))
+                let confirmed = self.matcher.confirmed_command(&full);
+                if confirmed.is_none() {
+                    let why = self.matcher.miss_reason(&full);
+                    log::info!("wake: heard on the first pass, not on the whole segment: {why}");
+                }
+                Ok(confirmed.map_or(WakeMatch::None, |command| WakeMatch::Wake { command }))
+            }
+            WakeMatch::None if !self.speaking => {
+                log::info!("wake: {}", self.matcher.miss_reason(&text));
+                Ok(WakeMatch::None)
             }
             other => Ok(other),
         }
