@@ -439,7 +439,8 @@ fn check_provider_binding_window(label: &str) -> Result<(), String> {
 }
 
 /// Réglages qui décident où part une clé ou ce qu'un modèle reçoit : écrits seulement depuis la
-/// fenêtre des réglages. Toute future clé de ce genre commence par l'un de ces préfixes.
+/// fenêtre des réglages. Toute future clé de ce genre commence par l'un de ces préfixes. Seule
+/// exception : l'assistant ajoute un modèle OpenRouter vérifié (`setup_add_openrouter_model`).
 const PROVIDER_BINDING_PREFIXES: [&str; 3] =
     ["models.custom", "models.dashscope.", "models.provider."];
 
@@ -1491,6 +1492,7 @@ pub fn run() {
             setup::setup_open,
             setup::setup_state,
             setup::setup_set,
+            setup::setup_add_openrouter_model,
             setup::setup_complete,
             denied_apps_set,
             denied_apps_get,

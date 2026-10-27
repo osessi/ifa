@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
@@ -26,7 +26,6 @@ import {
   readCustomModels,
   readRoles,
   rolesForPreset,
-  withCustomModel,
   type Catalog,
   type CloudRole,
   type CustomModel,
@@ -119,6 +118,10 @@ export function Models({
   const [modelInvalid, setModelInvalid] = useState(false);
   const [custom, setCustom] = useState<CustomModel[]>([]);
   const [openRouter, setOpenRouter] = useState<OpenRouterModel[] | null>(null);
+  const [openRouterFailed, setOpenRouterFailed] = useState(false);
+  // Picks run one after another, each from the roles the previous one saved.
+  const picks = useRef<Promise<void>>(Promise.resolve());
+  const latestRoles = useRef<RolesConfig | null>(null);
   const hasOpenRouterKey = keys.openrouter === true;
 
   const reloadKeys = useCallback(() => {
@@ -160,6 +163,7 @@ export function Models({
       .then((v) => {
         const r = readRoles(v);
         setRoles(r);
+        latestRoles.current ??= r;
         const general = r.general;
         if (general && (CUSTOM_PROVIDERS as readonly string[]).includes(general.provider)) {
           setProvider(general.provider as KeyedProvider);
@@ -193,17 +197,18 @@ export function Models({
 
   // OpenRouter's public list, once its key is saved in « Personnalisé ».
   useEffect(() => {
-    if (!customOpen || !hasOpenRouterKey || openRouter !== null) return;
+    if (!customOpen || !hasOpenRouterKey || openRouter !== null || openRouterFailed) return;
     invoke<unknown>('models_openrouter_catalog')
       .then((v) => setOpenRouter(parseOpenRouterModels(v)))
-      .catch(() => setOpenRouter([]));
-  }, [customOpen, hasOpenRouterKey, openRouter]);
+      .catch(() => setOpenRouterFailed(true));
+  }, [customOpen, hasOpenRouterKey, openRouter, openRouterFailed]);
 
   const save = async (id: PresetId | 'custom', next: RolesConfig) => {
     try {
       await invoke('setup_set', { key: 'models.roles', value: next });
       await invoke('setup_set', { key: 'models.preset', value: id });
       setRoles(next);
+      latestRoles.current = next;
       setFailed(false);
       setKeysLater(false);
       onPreset(id);
@@ -219,17 +224,17 @@ export function Models({
     if (!next) return setFailed(true);
     void save(id, next);
   };
+  // The core adds this one entry to `models.custom`, keeping the owner's other models.
   const pickOpenRouter = async (role: CloudRole, m: OpenRouterModel) => {
     const entry = customFromOpenRouter(m);
-    const list = withCustomModel(custom, entry);
     try {
-      await invoke('setup_set', { key: 'models.custom', value: list });
-      setCustom(list);
+      await invoke('setup_add_openrouter_model', { entry });
+      setCustom((list) => [...list.filter((c) => !(c.provider === entry.provider && c.model === entry.model)), entry]);
     } catch {
       return setFailed(true);
     }
-    const base = roles ?? { general: null, complex: null, vision: null };
-    void save('custom', { ...base, [role]: { provider: 'openrouter', model: m.id } });
+    const base = latestRoles.current ?? { general: null, complex: null, vision: null };
+    await save('custom', { ...base, [role]: { provider: 'openrouter', model: m.id } });
   };
   const useCustom = () => {
     const next = customRoles(provider, model, roles?.vision ?? null);
@@ -337,8 +342,12 @@ export function Models({
                       <OpenRouterPicker
                         role={role}
                         models={openRouter ?? []}
+                        failed={openRouterFailed}
+                        onRetry={() => setOpenRouterFailed(false)}
                         label={fmt(fr.prefs.openrouter.pickerLabel, { role: fr.prefs.roles[role] })}
-                        onPick={(m) => void pickOpenRouter(role, m)}
+                        onPick={(m) => {
+                          picks.current = picks.current.then(() => pickOpenRouter(role, m));
+                        }}
                       />
                     </div>
                   </div>

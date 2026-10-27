@@ -13,6 +13,7 @@
     "allow-settings-get",
     "allow-setup-state",
     "allow-setup-set",
+    "allow-setup-add-openrouter-model",
     "allow-setup-complete",
     "allow-settings-open",
     "allow-provider-key-set",

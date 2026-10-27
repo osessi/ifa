@@ -250,11 +250,65 @@ describe('setup assistant — welcome, name, look, states, models', () => {
     expect(options.map((o) => o.textContent)).toEqual([expect.stringContaining('Vendor Eyes')]);
     fireEvent.mouseDown(options[0]!);
     await waitFor(() => expect(setCalls('models.roles')).toHaveLength(1));
-    expect(setCalls('models.custom')[0]!.args?.value).toEqual([
+    // One entry goes to the core, which keeps the other stored models; setup never writes the list.
+    expect(calls.filter((c) => c.cmd === 'setup_add_openrouter_model').map((c) => c.args?.entry)).toEqual([
       { provider: 'openrouter', model: 'v/eyes', label: 'Vendor Eyes', priceInPerM: 0.2, priceOutPerM: 0.8, tools: true, vision: true },
     ]);
+    expect(setCalls('models.custom')).toEqual([]);
     expect(setCalls('models.roles')[0]!.args?.value).toEqual({ general: null, complex: null, vision: { provider: 'openrouter', model: 'v/eyes' } });
     await waitFor(() => expect(setCalls('models.preset').map((c) => c.args?.value)).toEqual(['custom']));
+  });
+
+  it('custom_picks_keep_other_models_and_follow_each_other', async () => {
+    // The stored list cannot be read (brain restarting): the pick still sends only its own entry,
+    // and the core keeps the stored ones (setup.rs `openrouter_upsert_keeps_every_other_entry`).
+    Object.defineProperty(settings, 'models.custom', {
+      configurable: true,
+      enumerable: true,
+      get: () => {
+        throw new Error('brain restarting');
+      },
+    });
+    answers.provider_keys_status = { openrouter: true };
+    answers.models_openrouter_catalog = {
+      models: [
+        { id: 'v/text', label: 'Vendor Text', vision: false, priceInPerM: 0.1, priceOutPerM: 0.4 },
+        { id: 'v/eyes', label: 'Vendor Eyes', vision: true, priceInPerM: 0.2, priceOutPerM: 0.8 },
+      ],
+    };
+    await openAt('models');
+    fireEvent.click(await screen.findByRole('radio', { name: new RegExp(t.models.presets.custom.title) }));
+    const pick = async (role: 'general' | 'complex', name: string) => {
+      const box = await screen.findByRole('combobox', { name: fmt(fr.prefs.openrouter.pickerLabel, { role: fr.prefs.roles[role] }) });
+      fireEvent.focus(box);
+      fireEvent.mouseDown(within(await screen.findByRole('listbox')).getByText(name));
+    };
+    // Two quick picks, the second before the first is saved.
+    await pick('general', 'Vendor Text');
+    await pick('complex', 'Vendor Eyes');
+    await waitFor(() => expect(setCalls('models.roles')).toHaveLength(2));
+    expect(setCalls('models.roles')[1]!.args?.value).toEqual({
+      general: { provider: 'openrouter', model: 'v/text' },
+      complex: { provider: 'openrouter', model: 'v/eyes' },
+      vision: null,
+    });
+    expect(calls.filter((c) => c.cmd === 'setup_add_openrouter_model')).toHaveLength(2);
+    expect(setCalls('models.custom')).toEqual([]);
+  });
+
+  it('custom_openrouter_list_failure_offers_retry', async () => {
+    answers.provider_keys_status = { openrouter: true };
+    answers.models_openrouter_catalog = () => {
+      throw new Error('offline');
+    };
+    await openAt('models');
+    fireEvent.click(await screen.findByRole('radio', { name: new RegExp(t.models.presets.custom.title) }));
+    const retries = await screen.findAllByRole('button', { name: fr.prefs.openrouter.retry });
+    expect(screen.queryByText(fr.prefs.openrouter.loading)).toBeNull();
+    answers.models_openrouter_catalog = { models: [{ id: 'v/text', label: 'Vendor Text', vision: false, priceInPerM: 0.1, priceOutPerM: 0.4 }] };
+    fireEvent.click(retries[0]!);
+    await screen.findByRole('combobox', { name: fmt(fr.prefs.openrouter.pickerLabel, { role: fr.prefs.roles.general }) });
+    expect(calls.filter((c) => c.cmd === 'models_openrouter_catalog')).toHaveLength(2);
   });
 
   it('custom_model_typed_freely_with_its_key', async () => {

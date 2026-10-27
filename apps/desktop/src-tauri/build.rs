@@ -49,6 +49,7 @@ const COMMANDS: &[&str] = &[
     "setup_open",
     "setup_state",
     "setup_set",
+    "setup_add_openrouter_model",
     "setup_complete",
     "denied_apps_set",
     "denied_apps_get",

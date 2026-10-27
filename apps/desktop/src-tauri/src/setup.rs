@@ -32,14 +32,13 @@ const TAPS_ENABLED_KEY: &str = "triggers.taps_enabled";
 const READ_ATTEMPTS: u32 = 3;
 
 /// The only settings the setup window writes (`setup_set`); `setup_set_params` checks each value.
-pub const SETUP_KEYS: [&str; 11] = [
+pub const SETUP_KEYS: [&str; 10] = [
     "user.first_name",
     "orb.eyes",
     "orb.rest",
     "ui.accent",
     "models.preset",
     "models.roles",
-    "models.custom",
     "ui.theme",
     STEP_KEY,
     VOICE_SKIPPED_KEY,
@@ -200,6 +199,9 @@ const PRESETS: [&str; 6] = [
 const MAX_ROLES_BYTES: usize = 4096;
 /// Largest `models.custom` list written (the brain keeps 100 entries of a few hundred bytes).
 const MAX_CUSTOM_BYTES: usize = 65_536;
+const CUSTOM_MODELS_KEY: &str = "models.custom";
+/// One read-modify-write of `models.custom` at a time (quick successive picks).
+static CUSTOM_CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Step 6's first-name rule (`validateFirstName`): a letter, then letters, spaces, apostrophes or
 /// hyphens, 40 at most; `null` clears it.
@@ -216,18 +218,96 @@ fn first_name_ok(v: &Value) -> bool {
     }
 }
 
-/// `models.custom` decides where a key goes (`baseUrl`, `keySlug`): setup may only list OpenRouter
-/// models (fixed address, OpenRouter's own key), each entry checked again by the brain.
-fn custom_models_ok(v: &Value) -> bool {
-    let Some(list) = v.as_array() else {
+/// Bidirectional formatting characters (they could disguise a name).
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// One OpenRouter model picked in setup: exactly these fields, OpenRouter's fixed address and key
+/// (no `baseUrl`, no `keySlug`), the brain's id rule, prices finite ≥ 0 or null.
+fn openrouter_entry_ok(v: &Value) -> bool {
+    let Some(m) = v.as_object() else {
         return false;
     };
-    v.to_string().len() <= MAX_CUSTOM_BYTES
-        && list.iter().all(|m| {
-            m.get("provider") == Some(&json!("openrouter"))
-                && m.get("baseUrl").is_none()
-                && m.get("keySlug").is_none()
-        })
+    let allowed = [
+        "provider",
+        "model",
+        "label",
+        "priceInPerM",
+        "priceOutPerM",
+        "tools",
+        "vision",
+    ];
+    let id_ok = m.get("model").and_then(Value::as_str).is_some_and(|id| {
+        (1..=200).contains(&id.len())
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._:~/-".contains(c))
+    });
+    let label_ok = match m.get("label") {
+        None => true,
+        Some(Value::String(s)) => {
+            let n = s.trim().chars().count();
+            (1..=100).contains(&n) && !s.chars().any(|c| c.is_control() || is_bidi_control(c))
+        }
+        _ => false,
+    };
+    let price_ok = |k: &str| match m.get(k) {
+        None | Some(Value::Null) => true,
+        Some(p) => p.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0),
+    };
+    m.keys().all(|k| allowed.contains(&k.as_str()))
+        && m.get("provider") == Some(&json!("openrouter"))
+        && id_ok
+        && label_ok
+        && price_ok("priceInPerM")
+        && price_ok("priceOutPerM")
+        && m.get("tools").is_some_and(Value::is_boolean)
+        && m.get("vision").is_some_and(Value::is_boolean)
+}
+
+/// `models.custom` with `entry` added, or replacing the OpenRouter entry of the same id; every
+/// other entry kept as stored. A stored value that is not a list is refused, never overwritten.
+fn upsert_openrouter(stored: Value, entry: Value) -> Result<Value, String> {
+    let mut list = match stored {
+        Value::Null => Vec::new(),
+        Value::Array(list) => list,
+        _ => return Err("models.custom unreadable".into()),
+    };
+    let same = |m: &Value| {
+        m.get("provider") == entry.get("provider") && m.get("model") == entry.get("model")
+    };
+    match list.iter().position(same) {
+        Some(i) => list[i] = entry,
+        None => list.push(entry),
+    }
+    let list = Value::Array(list);
+    if list.to_string().len() > MAX_CUSTOM_BYTES {
+        return Err("models.custom too large".into());
+    }
+    Ok(list)
+}
+
+/// « Personnalisé »: saves one OpenRouter model, read-modify-write in the core so the owner's
+/// other models (any provider, endpoints) stay; a failed read writes nothing.
+#[tauri::command]
+pub async fn setup_add_openrouter_model(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+    entry: Value,
+) -> Result<(), String> {
+    check_setup_window(window.label())?;
+    if !openrouter_entry_ok(&entry) {
+        return Err("invalid value".into());
+    }
+    let _one = CUSTOM_CHANGE.lock().await;
+    let stored = get(&supervisor, CUSTOM_MODELS_KEY).await?;
+    set(
+        &supervisor,
+        CUSTOM_MODELS_KEY,
+        upsert_openrouter(stored, entry)?,
+    )
+    .await
 }
 
 fn value_ok(key: &str, v: &Value) -> bool {
@@ -236,7 +316,6 @@ fn value_ok(key: &str, v: &Value) -> bool {
         "user.first_name" => first_name_ok(v),
         "models.preset" => v.is_null() || one_of(&PRESETS),
         "models.roles" => v.is_object() && v.to_string().len() <= MAX_ROLES_BYTES,
-        "models.custom" => custom_models_ok(v),
         "ui.theme" => one_of(&["system", "light", "dark"]),
         "orb.eyes" => one_of(&["almond", "soft", "pills"]),
         "orb.rest" => one_of(&["breathe", "still"]),
@@ -503,6 +582,7 @@ pub(crate) fn capability_permissions() -> Vec<String> {
         "settings_get",
         "setup_state",
         "setup_set",
+        "setup_add_openrouter_model",
         "setup_complete",
         "settings_open",
         "provider_key_set",
@@ -907,10 +987,6 @@ mod tests {
             ("models.preset", Value::Null),
             ("models.roles", roles),
             ("models.preset", json!("openrouter")),
-            (
-                "models.custom",
-                json!([{ "provider": "openrouter", "model": "a/b", "tools": true, "vision": true }]),
-            ),
             ("ui.theme", json!("dark")),
             ("orb.eyes", json!("soft")),
             ("orb.rest", json!("still")),
@@ -930,7 +1006,65 @@ mod tests {
                 json!({ "key": key, "value": good })
             );
         }
-        assert_eq!(SETUP_KEYS.len(), 11);
+        assert_eq!(SETUP_KEYS.len(), 10);
+    }
+
+    fn or_entry(id: &str) -> Value {
+        json!({ "provider": "openrouter", "model": id, "label": "Vendor Eyes", "priceInPerM": 0.2, "priceOutPerM": null, "tools": true, "vision": true })
+    }
+
+    #[test]
+    fn openrouter_entry_is_checked_field_by_field() {
+        assert!(openrouter_entry_ok(&or_entry("vendor/eyes-1.5:free")));
+        let with = |k: &str, v: Value| {
+            let mut e = or_entry("v/e");
+            e[k] = v;
+            e
+        };
+        for bad in [
+            with("provider", json!("anthropic")),
+            with("baseUrl", json!("https://evil.test/v1")),
+            with("keySlug", json!("other")),
+            with("model", json!("bad id")),
+            with("model", json!("x".repeat(201))),
+            with("label", json!("a\u{202e}b")),
+            with("label", json!("x".repeat(101))),
+            with("priceInPerM", json!(-1)),
+            with("tools", json!("yes")),
+            with("vision", Value::Null),
+            json!([or_entry("v/e")]),
+        ] {
+            assert!(!openrouter_entry_ok(&bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn openrouter_upsert_keeps_every_other_entry() {
+        // The owner's other models (an endpoint, a misrouted direct-provider entry) stay as stored.
+        let compat = json!({ "provider": "openai-compatible", "model": "m", "baseUrl": "https://x.test/v1", "keySlug": "mine", "tools": true, "vision": false });
+        let misrouted = json!({ "provider": "anthropic", "model": "anthropic/claude-x", "tools": true, "vision": false });
+        let old =
+            json!({ "provider": "openrouter", "model": "v/e", "tools": true, "vision": false });
+        let stored = json!([compat, misrouted, old]);
+        let out = upsert_openrouter(stored, or_entry("v/e")).unwrap();
+        assert_eq!(out, json!([compat, misrouted, or_entry("v/e")]));
+        let out = upsert_openrouter(out, or_entry("v/f")).unwrap();
+        assert_eq!(out.as_array().unwrap().len(), 4);
+        assert_eq!(
+            upsert_openrouter(Value::Null, or_entry("v/e")).unwrap(),
+            json!([or_entry("v/e")])
+        );
+        // A stored value that is not a list is never overwritten.
+        assert!(upsert_openrouter(json!({ "x": 1 }), or_entry("v/e")).is_err());
+        // The size limit, reached with valid entries only.
+        let many: Vec<Value> = (0..400)
+            .map(|i| or_entry(&format!("vendor/model-{i:0>150}")))
+            .collect();
+        assert!(Value::Array(many.clone()).to_string().len() > MAX_CUSTOM_BYTES);
+        let under = Value::Array(many[..100].to_vec());
+        assert!(under.to_string().len() < MAX_CUSTOM_BYTES);
+        assert!(upsert_openrouter(under, or_entry("v/e")).is_ok());
+        assert!(upsert_openrouter(Value::Array(many), or_entry("v/e")).is_err());
     }
 
     #[test]
@@ -945,16 +1079,6 @@ mod tests {
             ("models.preset", json!("gratuit")),
             ("models.roles", json!("general")),
             ("models.roles", big_roles),
-            ("models.custom", json!({ "provider": "openrouter" })),
-            (
-                "models.custom",
-                json!([{ "provider": "openai-compatible", "model": "m", "baseUrl": "https://x.test/v1" }]),
-            ),
-            (
-                "models.custom",
-                json!([{ "provider": "openrouter", "model": "m", "keySlug": "other" }]),
-            ),
-            ("models.custom", json!(["x".repeat(MAX_CUSTOM_BYTES)])),
             ("ui.theme", json!("blue")),
             ("orb.eyes", json!("round")),
             ("orb.rest", json!("slow")),
