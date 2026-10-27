@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
 const settings: Record<string, unknown> = {};
 let stats: unknown = null;
+let permissions: unknown = null;
 const emitted: unknown[] = [];
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
@@ -12,6 +13,7 @@ vi.mock('@tauri-apps/api/core', () => ({
     if (cmd === 'settings_get') return settings[args!.key as string] ?? null;
     if (cmd === 'settings_set') settings[args!.key as string] = args!.value;
     if (cmd === 'dictation_stats') return stats;
+    if (cmd === 'screen_permissions') return permissions;
     return null;
   }),
 }));
@@ -26,12 +28,35 @@ const wrote = (key: string) => calls.filter((c) => c.cmd === 'settings_set' && c
 beforeEach(() => {
   calls.length = 0;
   emitted.length = 0;
+  permissions = null;
   for (const k of Object.keys(settings)) delete settings[k];
   stats = { words: 1250, dictations: 40, wordsPerMinute: 132, minutesSaved: 75, streak: 4, todayWords: 90, topApps: [['com.apple.mail', 800]] };
 });
 afterEach(cleanup);
 
 describe('dictation settings', () => {
+  it('missing_accessibility_is_shown_with_its_settings_pane', async () => {
+    permissions = { accessibility: 'denied', screenRecording: 'granted' };
+    settings['dictation.config'] = { enabled: true };
+    render(<Dictation />);
+    const open = await screen.findByRole('button', { name: 'Ouvrir Réglages Système' });
+    screen.getByText('Autorisation Accessibilité manquante');
+    // Nothing is opened, nor asked, before the owner's click.
+    expect(calls.map((c) => c.cmd)).not.toContain('screen_open_settings');
+    fireEvent.click(open);
+    await waitFor(() => expect(calls.find((c) => c.cmd === 'screen_open_settings')?.args).toEqual({ p: 'accessibility' }));
+    expect(calls.map((c) => c.cmd)).not.toContain('screen_request_permission');
+  });
+
+  it('granted_accessibility_shows_no_warning', async () => {
+    permissions = { accessibility: 'granted', screenRecording: 'granted' };
+    settings['dictation.config'] = { enabled: true };
+    render(<Dictation />);
+    await screen.findByText('Dictée partout');
+    await waitFor(() => expect(calls.map((c) => c.cmd)).toContain('screen_permissions'));
+    expect(screen.queryByText('Autorisation Accessibilité manquante')).toBeNull();
+  });
+
   it('every_dictation_setting_has_anchor', async () => {
     render(<Dictation />);
     await screen.findByText('Dictée partout');
@@ -55,7 +80,7 @@ describe('dictation settings', () => {
     render(<Dictation />);
     await screen.findByText('Dictée partout');
     await waitFor(() => expect(calls.some((c) => c.cmd === 'dictation_stats')).toBe(true));
-    expect(new Set(calls.map((c) => c.cmd))).toEqual(new Set(['settings_get', 'dictation_stats']));
+    expect(new Set(calls.map((c) => c.cmd))).toEqual(new Set(['settings_get', 'dictation_stats', 'screen_permissions']));
     fireEvent.click(screen.getByRole('button', { name: 'Ouvrir Transcription' }));
     expect(emitted).toEqual([{ section: 'transcription' }]);
     expect(calls.some((c) => /download/.test(c.cmd))).toBe(false);

@@ -2041,6 +2041,9 @@
     "keyGroup": "Touche",
     "enabled": "Dictée partout",
     "enabledHint": "Tenez la touche, parlez, relâchez : le texte s’écrit dans l’app au premier plan.",
+    "axMissing": "Autorisation Accessibilité manquante",
+    "axMissingHint": "Sans elle, Ifa n’entend pas la touche de dictée. Autorisez Ifa dans Réglages Système › Confidentialité et sécurité › Accessibilité, puis revenez ici.",
+    "axOpen": "Ouvrir Réglages Système",
     "key": "Touche de dictée",
     "keyHint": "Seule, elle ne fait rien d’autre ; avec une autre touche, le raccourci passe normalement.",
     "keys": {

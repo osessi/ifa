@@ -4,6 +4,7 @@ import { emit } from '@tauri-apps/api/event';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import { sourceRows } from '../daily/settingsLogic';
+import { readPermissions } from '../screen/screenStore';
 import { useSetting } from '../settings/useSetting';
 import { Button } from '../ui/Button';
 import { RowSwitch, SettingRow, SettingsGroup } from '../ui/Group';
@@ -145,6 +146,21 @@ export function DictationSettings() {
   useEffect(() => {
     latest.current = cfg;
   }, [cfg]);
+  // The key is heard only with Accessibility: read on open and on focus (a status read, never a prompt).
+  const [axDenied, setAxDenied] = useState(false);
+  useEffect(() => {
+    let active = true;
+    const read = () =>
+      void readPermissions(invoke)
+        .then((s) => active && setAxDenied(s?.accessibility === 'denied'))
+        .catch(() => undefined);
+    read();
+    window.addEventListener('focus', read);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', read);
+    };
+  }, []);
   if (!cfg) return null;
 
   const update = (change: (c: DictationConfig) => DictationConfig) => {
@@ -160,6 +176,19 @@ export function DictationSettings() {
     <>
       <SettingsGroup title={t.keyGroup}>
         <SettingRow id="dictation.enabled" label={t.enabled} hint={t.enabledHint} control={<RowSwitch rowId="dictation.enabled" checked={cfg.enabled} onChange={(on) => update((c) => ({ ...c, enabled: on }))} />} />
+        {cfg.enabled && axDenied && (
+          <SettingRow
+            id="dictation.accessibility"
+            label={t.axMissing}
+            hint={t.axMissingHint}
+            control={
+              // Opens the System Settings pane only: no macOS prompt.
+              <Button variant="secondary" onClick={() => void invoke('screen_open_settings', { p: 'accessibility' }).catch(() => undefined)}>
+                {t.axOpen}
+              </Button>
+            }
+          />
+        )}
         <SettingRow id="dictation.key" label={t.key} hint={t.keyHint} control={<KeyPicker value={cfg.key} onChange={(key) => update((c) => ({ ...c, key }))} />} />
         <SettingRow id="dictation.hands_free" label={t.handsFree} hint={t.handsFreeHint} control={<span className="row-value">{t.handsFreeValue}</span>} />
         <SettingRow
