@@ -21,6 +21,13 @@
 //!   voix étrangères doivent rester au moins 0,10 sous le seuil ; sinon il monte, et s'il
 //!   dépasse alors 0,70 ou le 5e centile du propriétaire, l'enrôlement est refusé
 //!   ([`CalibrationError::ThinMargin`]) ;
+//! - **fenêtres** (each 1 s window of a command's voice, judged after the whole command): the
+//!   default [`WINDOW_THRESHOLD`], lowered to `min(μ − 3σ, p5) − 0,05` of the owner's windows
+//!   when that is lower (never under [`MIN_WINDOW`], never above the acceptance threshold), then
+//!   raised to stay [`FLOOR_IMPOSTOR_MARGIN`] above other voices' windows and the mixes' lowest
+//!   windows; raised above the acceptance threshold or the owner's 5th percentile window, the
+//!   enrollment is refused ([`CalibrationError::ThinMargin`]). The owner's windows never raise
+//!   it: recorded in the same sitting as the voiceprint, they score higher than later days;
 //! - **plancher de la suite** (audio de 0,75 à 1 s jugé seul) : les restes finaux courts que le
 //!   moteur juge au plancher, et des morceaux de 0,75 s de la voix des commandes (une suite
 //!   courte), même formule, borné à `[0,49, seuil d'acceptation]` (jamais sous la valeur par
@@ -37,7 +44,7 @@ use crate::speaker::EMBEDDING_DIM;
 use crate::wake_verifier::{WakeVerifier, VERIFIER_DIM};
 use crate::{
     verify, Embedder, EnergyGate, VoiceError, Voiceprint, ACCEPT_THRESHOLD, FOLLOW_UP_FLOOR,
-    FOLLOW_UP_MIN_SAMPLES, FRAME, MIN_EMBED_SAMPLES, SAMPLE_RATE, STOP_THRESHOLD,
+    FOLLOW_UP_MIN_SAMPLES, FRAME, MIN_EMBED_SAMPLES, SAMPLE_RATE, STOP_THRESHOLD, WINDOW_THRESHOLD,
 };
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -56,6 +63,9 @@ pub const MIN_SEPARATION: f32 = 0.02;
 /// Débuts du propriétaire dans les mélanges d'un souffle : « Ifa, » (≈ 0,86 s) et « Ifa, ouvre
 /// mes » (≈ 1,44 s), mesurés sur les fixtures.
 pub const MIX_OWNER_SAMPLES: [usize; 2] = [27 * FRAME, 45 * FRAME];
+/// Lowest window threshold: the owner's own windows can bring it under the default, never
+/// under this (another voice's 1 s chunks reach 0.445 on the fixtures).
+pub const MIN_WINDOW: f32 = 0.45;
 /// Seuil d'interruption le plus bas.
 pub const MIN_STOP: f32 = 0.25;
 /// Marge retirée au plus bas score attendu du propriétaire.
@@ -74,8 +84,10 @@ pub const STOPS: RangeInclusive<usize> = 2..=4;
 /// Seuils de la voix du propriétaire.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Thresholds {
-    /// Commande (et chaque fenêtre de 1 s d'une longue commande).
+    /// Commande entière.
     pub accept: f32,
+    /// Each 1 s window of a command's voice (judged after the whole command passed).
+    pub window: f32,
     /// Interruption pendant la parole d'Ifa.
     pub stop: f32,
     /// Voix jugée seule sur 0,75 à 1 s d'audio.
@@ -86,6 +98,7 @@ impl Default for Thresholds {
     fn default() -> Self {
         Self {
             accept: ACCEPT_THRESHOLD,
+            window: WINDOW_THRESHOLD,
             stop: STOP_THRESHOLD,
             follow_up_floor: FOLLOW_UP_FLOOR,
         }
@@ -95,11 +108,12 @@ impl Default for Thresholds {
 impl Thresholds {
     /// Seuils dans leurs bornes (valeurs relues du coffre).
     pub fn is_valid(&self) -> bool {
-        let finite = [self.accept, self.stop, self.follow_up_floor]
+        let finite = [self.accept, self.window, self.stop, self.follow_up_floor]
             .iter()
             .all(|v| v.is_finite());
         finite
             && (MIN_ACCEPT..=MAX_ACCEPT).contains(&self.accept)
+            && (MIN_WINDOW..=self.accept).contains(&self.window)
             && (MIN_STOP..=STOP_THRESHOLD).contains(&self.stop)
             && (MIN_FLOOR..=self.accept).contains(&self.follow_up_floor)
     }
@@ -131,25 +145,32 @@ const PROFILE_MAGIC: &[u8; 4] = b"IFVP";
 const PROFILE_VERSION: u8 = 1;
 /// Version 1 followed by the wake verifier.
 const PROFILE_VERSION_VERIFIER: u8 = 2;
+/// Versions 1 and 2 with the window threshold after the follow-up floor.
+const PROFILE_VERSION_WINDOW: u8 = 3;
+const PROFILE_VERSION_WINDOW_VERIFIER: u8 = 4;
 const PRINT_BYTES: usize = EMBEDDING_DIM * 4;
 const PROFILE_BYTES: usize = PROFILE_MAGIC.len() + 1 + 3 * 4 + PRINT_BYTES;
+/// Profile of version 3 (version 1 and the window threshold).
+const PROFILE_WINDOW_BYTES: usize = PROFILE_BYTES + 4;
 const VERIFIER_BYTES: usize = (VERIFIER_DIM + 2) * 4;
 
 impl VoiceProfile {
-    /// `IFVP`, version (1 octet), seuils d'acceptation, d'interruption et plancher (f32
-    /// petit-boutistes), puis l'empreinte ([`Voiceprint::to_bytes`]). With a wake verifier:
-    /// version 2, then its weights, bias and threshold (f32 little-endian).
+    /// `IFVP`, version (1 octet), seuils d'acceptation, d'interruption, plancher et fenêtres
+    /// (f32 petit-boutistes), puis l'empreinte ([`Voiceprint::to_bytes`]) : version 3. With a
+    /// wake verifier: version 4, then its weights, bias and threshold (f32 little-endian).
+    /// Versions 1 and 2 (no window threshold) are still read.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(PROFILE_BYTES + VERIFIER_BYTES);
+        let mut out = Vec::with_capacity(PROFILE_WINDOW_BYTES + VERIFIER_BYTES);
         out.extend_from_slice(PROFILE_MAGIC);
         out.push(match self.wake_verifier {
-            Some(_) => PROFILE_VERSION_VERIFIER,
-            None => PROFILE_VERSION,
+            Some(_) => PROFILE_VERSION_WINDOW_VERIFIER,
+            None => PROFILE_VERSION_WINDOW,
         });
         for v in [
             self.thresholds.accept,
             self.thresholds.stop,
             self.thresholds.follow_up_floor,
+            self.thresholds.window,
         ] {
             out.extend_from_slice(&v.to_le_bytes());
         }
@@ -176,11 +197,15 @@ impl VoiceProfile {
         if bytes.len() < PROFILE_BYTES || &bytes[..4] != PROFILE_MAGIC {
             return Err(invalid("format inconnu"));
         }
-        let expected = match bytes[4] {
-            PROFILE_VERSION => PROFILE_BYTES,
-            PROFILE_VERSION_VERIFIER => PROFILE_BYTES + VERIFIER_BYTES,
+        let version = bytes[4];
+        let (base, verifier) = match version {
+            PROFILE_VERSION => (PROFILE_BYTES, false),
+            PROFILE_VERSION_VERIFIER => (PROFILE_BYTES, true),
+            PROFILE_VERSION_WINDOW => (PROFILE_WINDOW_BYTES, false),
+            PROFILE_VERSION_WINDOW_VERIFIER => (PROFILE_WINDOW_BYTES, true),
             _ => return Err(invalid("version inconnue")),
         };
+        let expected = base + if verifier { VERIFIER_BYTES } else { 0 };
         if bytes.len() != expected {
             return Err(invalid("format inconnu"));
         }
@@ -188,19 +213,21 @@ impl VoiceProfile {
             f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
         };
         let f = |i: usize| at(5 + 4 * i);
+        let has_window = base == PROFILE_WINDOW_BYTES;
         let thresholds = Thresholds {
             accept: f(0),
             stop: f(1),
             follow_up_floor: f(2),
+            // A profile from before the window threshold gets the default.
+            window: if has_window { f(3) } else { WINDOW_THRESHOLD },
         };
         if !thresholds.is_valid() {
             return Err(invalid("seuils hors bornes"));
         }
-        let wake_verifier = match bytes[4] {
-            PROFILE_VERSION_VERIFIER => {
-                let v: Vec<f32> = (0..VERIFIER_DIM + 2)
-                    .map(|i| at(PROFILE_BYTES + 4 * i))
-                    .collect();
+        let print_at = base - PRINT_BYTES;
+        let wake_verifier = match verifier {
+            true => {
+                let v: Vec<f32> = (0..VERIFIER_DIM + 2).map(|i| at(base + 4 * i)).collect();
                 let verifier = WakeVerifier {
                     weights: v[..VERIFIER_DIM].to_vec(),
                     bias: v[VERIFIER_DIM],
@@ -211,10 +238,10 @@ impl VoiceProfile {
                 }
                 Some(verifier)
             }
-            _ => None,
+            false => None,
         };
         Ok(Self {
-            print: Voiceprint::from_bytes(&bytes[17..PROFILE_BYTES])?,
+            print: Voiceprint::from_bytes(&bytes[print_at..base])?,
             thresholds,
             wake_verifier,
         })
@@ -255,6 +282,8 @@ pub struct CalibrationReport {
     /// Meilleur score d'une voix étrangère (commande entière ou fenêtre), 0 sans voix étrangère.
     pub max_impostor: f32,
     pub max_impostor_short: f32,
+    /// Best 1 s window of another voice, mixes' lowest windows included (0 without any).
+    pub max_impostor_window: f32,
     /// Plus haute des plus basses fenêtres des mélanges d'un souffle (0 sans mélange).
     pub max_mix: f32,
 }
@@ -485,6 +514,7 @@ pub fn calibrate(
 
     let mut impostor_scores = Vec::new();
     let mut impostor_short = Vec::new();
+    let mut impostor_windows = Vec::new();
     for pcm in input
         .impostors
         .iter()
@@ -496,6 +526,7 @@ pub fn calibrate(
             continue;
         }
         impostor_scores.push(s.whole);
+        impostor_windows.extend(&s.windows);
         impostor_scores.extend(s.windows);
         impostor_short.extend(s.trailing);
         impostor_short.extend(s.chunks);
@@ -511,6 +542,9 @@ pub fn calibrate(
         // Un reste final court est jugé au plancher : il compte parmi les morceaux courts.
         let lowest = s.windows.iter().fold(s.whole, |m, &x| m.min(x));
         impostor_scores.push(lowest);
+        if let Some(window) = min_of(&s.windows) {
+            impostor_windows.push(window);
+        }
         impostor_short.extend(s.trailing);
         max_mix = max_mix.max(lowest);
     }
@@ -553,6 +587,29 @@ pub fn calibrate(
         }
     }
 
+    // Windows: the default, or lower when the owner's own windows are (never under MIN_WINDOW),
+    // then raised to stay clear of other voices' windows. Never raised from the owner's scores:
+    // they come from the same sitting as the voiceprint and run higher than later days.
+    let max_impostor_window = max_of(impostor_windows.iter().copied());
+    let mut window = owner_threshold(&windows)
+        .map_or(WINDOW_THRESHOLD, |w| w.min(WINDOW_THRESHOLD))
+        .max(MIN_WINDOW)
+        .min(accept);
+    if !impostor_windows.is_empty() && window - max_impostor_window < FLOOR_IMPOSTOR_MARGIN {
+        window = max_impostor_window + FLOOR_IMPOSTOR_MARGIN;
+        let owner_window_low = if windows.is_empty() {
+            f32::INFINITY
+        } else {
+            percentile(&windows, 0.05)
+        };
+        if window > accept || window > owner_window_low {
+            return Err(CalibrationError::ThinMargin {
+                accept: window,
+                impostor: max_impostor_window,
+            });
+        }
+    }
+
     let mut stop_scores = Vec::with_capacity(stops);
     for pcm in &input.stops {
         stop_scores.push(score(model, print, pcm)?);
@@ -564,6 +621,7 @@ pub fn calibrate(
     Ok(Calibration {
         thresholds: Thresholds {
             accept,
+            window,
             stop,
             follow_up_floor: floor,
         },
@@ -577,6 +635,7 @@ pub fn calibrate(
             stop_min: min_of(&stop_scores).unwrap_or(0.0),
             max_impostor,
             max_impostor_short,
+            max_impostor_window,
             max_mix,
         },
     })

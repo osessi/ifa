@@ -2356,10 +2356,12 @@ fn short_follow_up_is_judged_against_the_floor() {
     let (events, _) = follow_up_with(at_cosine(0.45), short);
     assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
     assert!(events.all().iter().any(is_rejected));
-    // Plus d'une seconde d'audio : seuil d'acceptation normal.
+    // More than 1 s of audio: its 1 s windows are judged at the window threshold (0.50).
     let long = frames_of(&wav_pcm("owner_ifa_cmd_2.wav"));
-    let (events, _) = follow_up_with(at_cosine(0.55), &long);
+    let (events, _) = follow_up_with(at_cosine(0.45), &long);
     assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
+    let (events, _) = follow_up_with(at_cosine(0.55), &long);
+    assert_eq!(events.count(is_utterance), 1, "{:?}", events.all());
 }
 
 /// Le plancher calibré pour le propriétaire (enrôlement) remplace la valeur par défaut.
@@ -2420,16 +2422,16 @@ fn command_portion_of_a_long_segment_must_be_the_owner() {
         EngineCfg::default(),
         wav("owner_ifa_cmd_1.wav"),
         Fakes {
-            // Segment entier : propriétaire ; sa première fenêtre : autre voix (entre plancher et
-            // seuil).
-            emb_sequence: vec![unit(0), at_cosine(0.55)],
+            // Segment entier : propriétaire ; sa première fenêtre : autre voix (under the window
+            // threshold).
+            emb_sequence: vec![unit(0), at_cosine(0.45)],
             ..Fakes::default()
         },
     );
     assert!(events.wait_for(WAIT, is_rejected));
     std::thread::sleep(Duration::from_millis(200));
     engine.shutdown();
-    assert!(events.all().contains(&VoiceEvent::Rejected { score: 0.55 }));
+    assert!(events.all().contains(&VoiceEvent::Rejected { score: 0.45 }));
     assert_eq!(calls.embed.load(Ordering::SeqCst), 2);
     assert_eq!(calls.checks(), 0, "rien n'est transcrit");
 }
@@ -2441,7 +2443,7 @@ fn command_portion_of_a_long_push_to_talk_must_be_the_owner() {
         EngineCfg::default(),
         source,
         Fakes {
-            emb_sequence: vec![unit(0), at_cosine(0.55)],
+            emb_sequence: vec![unit(0), at_cosine(0.45)],
             ..Fakes::default()
         },
     );
@@ -2610,9 +2612,43 @@ fn short_segment_is_judged_at_its_start_and_end() {
     assert_eq!(events.count(is_utterance), 1, "{:?}", events.all());
     assert_eq!(calls.embed.load(Ordering::SeqCst), 3);
     // Fin de la commande dans une autre voix : refusée.
-    let (events, calls) = short_push_to_talk(at_cosine(0.55));
-    assert!(events.all().contains(&VoiceEvent::Rejected { score: 0.55 }));
+    let (events, calls) = short_push_to_talk(at_cosine(0.45));
+    assert!(events.all().contains(&VoiceEvent::Rejected { score: 0.45 }));
     assert_eq!(calls.transcriptions(), 0);
+}
+
+/// The owner on a real device: the whole segment passes (0.71) but a 1 s window of the same
+/// voice scores lower (0.57, measured on the owner's Mac). Such a window passes; a window below
+/// the threshold is still refused, and a calibrated threshold replaces the default.
+#[test]
+fn owner_windows_under_the_acceptance_threshold_pass() {
+    let run = |cfg: EngineCfg, window: f32| {
+        let (engine, events, calls) = launch(
+            cfg,
+            wav("owner_ifa_cmd_1.wav"),
+            Fakes {
+                emb_sequence: vec![at_cosine(0.71), at_cosine(window)],
+                emb: Ok(at_cosine(window)),
+                ..Fakes::default()
+            },
+        );
+        assert!(events.wait_for(WAIT, |e| is_utterance(e) || is_rejected(e)));
+        std::thread::sleep(Duration::from_millis(200));
+        engine.shutdown();
+        (events, calls)
+    };
+    let (events, _) = run(EngineCfg::default(), 0.57);
+    assert_eq!(events.count(is_utterance), 1, "{:?}", events.all());
+    let (events, calls) = run(EngineCfg::default(), 0.35);
+    assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
+    assert!(events.all().contains(&VoiceEvent::Rejected { score: 0.35 }));
+    assert_eq!(calls.checks(), 0, "rien n'est transcrit");
+    let calibrated = EngineCfg {
+        window_threshold: 0.60,
+        ..EngineCfg::default()
+    };
+    let (events, _) = run(calibrated, 0.57);
+    assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
 }
 
 // --- tests avec modèles ----------------------------------------------------------------------

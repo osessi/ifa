@@ -49,6 +49,7 @@ pub use source::{AudioSource, MicSource, WavSource};
 pub use speaker::{
     enroll, fbank, verify, verify_segment, Embedder, SpeakerModel, Voiceprint, ACCEPT_THRESHOLD,
     FOLLOW_UP_FLOOR, FOLLOW_UP_MIN_SAMPLES, MIN_ACCEPT_MS, MIN_EMBED_SAMPLES, STOP_THRESHOLD,
+    WINDOW_THRESHOLD,
 };
 pub use stt::{Lang, Stt, Transcriber};
 pub use vad::{ProbSource, Segment, Segmenter, SegmenterCfg, Vad, VadPipeline};

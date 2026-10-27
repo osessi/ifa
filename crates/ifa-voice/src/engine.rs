@@ -26,7 +26,7 @@
 //!      parole) ; puis tout l'audio du segment (celui que whisper transcrira) est jugé par
 //!      fenêtres de 1 s de sa voix (trames au-dessus d'un seuil absolu tiré du bruit de fond,
 //!      figé à l'ouverture du segment, mises bout à bout ; pas de 0,5 s, fenêtres calées sur la
-//!      fin et sur celle de chaque énoncé joint), chacune au seuil d'acceptation, pour qu'une
+//!      fin et sur celle de chaque énoncé joint), chacune au seuil des fenêtres ([`EngineCfg::window_threshold`]), pour qu'une
 //!      autre voix, même plus faible ou hachée, ne puisse pas dicter la commande après le début
 //!      d'une phrase du propriétaire dit d'un trait (de même en pousser-pour-parler) ; moins de
 //!      1 s de voix : jugée entière au seuil que permet sa durée. Une transcription plus
@@ -124,7 +124,7 @@ use crate::{
     EchoCanceller, Embedder, EnergyGate, Lang, ProbSource, Segment, Segmenter, SegmenterCfg,
     Transcriber, VoiceError, Voiceprint, WakeDetector, WakeMatch, ACCEPT_THRESHOLD, AEC_TAIL_MS,
     FOLLOW_UP_FLOOR, FOLLOW_UP_MIN_SAMPLES, FRAME, MIN_EMBED_SAMPLES, SAMPLE_RATE, STOP_THRESHOLD,
-    WAKE_PROMPT,
+    WAKE_PROMPT, WINDOW_THRESHOLD,
 };
 use crossbeam_channel::{bounded, unbounded, Receiver, Select, Sender, TrySendError};
 use std::collections::VecDeque;
@@ -165,11 +165,11 @@ const SPEECH_OVER_ECHO: f32 = 0.25;
 /// résidu d'écho, que whisper entend comme un début de phrase (« Il va stop » pour « Fa, stop »
 /// sous un écho 6 dB plus fort).
 const SPEAKING_PRE_ROLL_MS: u32 = 96;
-/// Audio à partir duquel une voix jugée seule l'est au seuil d'acceptation (1 s) ; de
+/// Audio à partir duquel une voix jugée seule l'est au seuil des fenêtres (1 s) ; de
 /// [`FOLLOW_UP_MIN_SAMPLES`] à cette durée, au plancher [`FOLLOW_UP_FLOOR`] (mesures :
 /// `tests/speaker.rs`, `follow_up_floor_separates_short_chunks`).
 const FULL_CHECK_SAMPLES: usize = SAMPLE_RATE as usize;
-/// Fenêtres jugées seules : 1 s (seuil d'acceptation), pas de 0,5 s, la dernière calée sur la
+/// Fenêtres jugées seules : 1 s (seuil des fenêtres, [`WINDOW_THRESHOLD`] par défaut), pas de 0,5 s, la dernière calée sur la
 /// fin ; toute partie voisée de 0,5 s tient dans une fenêtre. Elles découpent la **voix** de
 /// tout l'audio transcrit (segment brut, pousser-pour-parler, suite), voir [`voice_groups`].
 /// Mesuré sur des morceaux de 1 s : propriétaire min 0,647, autre voix max 0,445. Avec des
@@ -315,6 +315,9 @@ pub struct EngineCfg {
     /// Seuil d'une voix jugée seule sur 0,75 à 1 s d'audio (calibré par utilisateur, défaut
     /// [`FOLLOW_UP_FLOOR`]).
     pub follow_up_floor: f32,
+    /// Threshold of each 1 s window of a command's voice (calibrated per user, default
+    /// [`WINDOW_THRESHOLD`]).
+    pub window_threshold: f32,
     /// Inactivité après laquelle les modèles de transcription sont libérés.
     pub idle_unload: Duration,
     /// Emits [`VoiceEvent::Level`] (the orb's living contour).
@@ -332,6 +335,7 @@ impl Default for EngineCfg {
             follow_up: Duration::from_secs(6),
             short_follow_up: Duration::from_secs(3),
             follow_up_floor: FOLLOW_UP_FLOOR,
+            window_threshold: WINDOW_THRESHOLD,
             idle_unload: stt::DEFAULT_IDLE,
             meter: false,
         }
@@ -1838,7 +1842,7 @@ impl Core {
     /// Juge la voix de tout `pcm` (l'audio transcrit) : sous 1 s d'audio, `pcm` entier au seuil
     /// que permet sa durée ([`voice_alone`](Self::voice_alone)) ; sinon sa voix
     /// ([`voice_groups`], trames au-dessus de [`Core::judge_floor`]) : chaque fenêtre de 1 s
-    /// ([`VoiceGroup::window_starts`]) au seuil d'acceptation, un groupe court (reste final, ou
+    /// ([`VoiceGroup::window_starts`]) au seuil des fenêtres, un groupe court (reste final, ou
     /// moins de 1 s de voix en tout : « oui », « Fa, stop ») jugé seul au seuil que permet sa
     /// durée (refusé sous 0,75 s, plancher jusqu'à 1 s). Sans voix : refusé. Renvoie le score
     /// le plus bas ; `Rejected` est émis au premier refus (les fenêtres suivantes ne sont pas
@@ -1871,17 +1875,18 @@ impl Core {
 
     /// Juge `pcm` seul, au seuil que permet sa durée : refusé sous
     /// [`FOLLOW_UP_MIN_SAMPLES`], plancher [`EngineCfg::follow_up_floor`] jusqu'à 1 s, seuil
-    /// d'acceptation au-delà. `Rejected` est émis en cas de refus.
+    /// des fenêtres ([`EngineCfg::window_threshold`]) au-delà. `Rejected` est émis en cas de refus.
     fn voice_alone(&mut self, print: &Voiceprint, pcm: &[f32]) -> Option<f32> {
         if pcm.len() < FOLLOW_UP_MIN_SAMPLES.max(MIN_EMBED_SAMPLES) {
             log::info!("voice: {} ms of voice, too short to judge", ms(pcm.len()));
             self.emit(VoiceEvent::Rejected { score: 0.0 });
             return None;
         }
+        // From 1 s, the audio is a window ([`windows_check`](Self::windows_check)).
         let threshold = if pcm.len() < FULL_CHECK_SAMPLES {
             self.cfg.follow_up_floor
         } else {
-            self.cfg.accept_threshold
+            self.cfg.window_threshold
         };
         let emb = self.embed(pcm)?;
         let (ok, score) = verify(print, &emb, threshold);
@@ -2049,7 +2054,7 @@ impl Core {
     /// (seuil d'acceptation) **et** sur la suite seule ([`windows_check`](Self::windows_check)) :
     /// sous 1 s d'audio, au seuil que permet sa durée (refusée sous [`FOLLOW_UP_MIN_SAMPLES`],
     /// [`EngineCfg::follow_up_floor`] jusqu'à 1 s) ; au-delà, sa voix par fenêtres de 1 s au
-    /// seuil d'acceptation, ou entière au seuil que permet sa durée s'il y en a moins de 1 s.
+    /// seuil des fenêtres, ou entière au seuil que permet sa durée s'il y en a moins de 1 s.
     /// « Ifa » was judged by windows on arrival, except after a wake-first detector: then it
     /// is judged here first, alone, like a follow-up, if it has at least 0.75 s of voice.
     /// Audio before its speech is dropped.

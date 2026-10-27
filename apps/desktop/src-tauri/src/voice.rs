@@ -1618,6 +1618,7 @@ fn apply_thresholds(cfg: &mut EngineCfg, t: &Thresholds) {
     cfg.accept_threshold = t.accept;
     cfg.stop_threshold = t.stop;
     cfg.follow_up_floor = t.follow_up_floor;
+    cfg.window_threshold = t.window;
 }
 
 /// Lit la notification `voice.reply` du cerveau : le texte à dire.

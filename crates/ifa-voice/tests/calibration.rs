@@ -6,12 +6,13 @@
 
 use ifa_voice::calibration::{
     calibrate, one_breath_mixes, owner_threshold, CalibrationError, CalibrationInput, Thresholds,
-    VoiceProfile, MAX_ACCEPT, MIN_ACCEPT, MIX_OWNER_SAMPLES,
+    VoiceProfile, MAX_ACCEPT, MIN_ACCEPT, MIN_WINDOW, MIX_OWNER_SAMPLES,
 };
 use ifa_voice::speaker::EMBEDDING_DIM;
 use ifa_voice::{
     enroll, init_onnx, verify, AudioSource, Embedder, ModelPaths, SpeakerModel, VoiceError,
     Voiceprint, WavSource, ACCEPT_THRESHOLD, FOLLOW_UP_FLOOR, SAMPLE_RATE, STOP_THRESHOLD,
+    WINDOW_THRESHOLD,
 };
 use std::path::PathBuf;
 
@@ -447,6 +448,7 @@ fn profile_round_trips_through_the_vault_bytes() {
         print: print(),
         thresholds: Thresholds {
             accept: 0.63,
+            window: 0.55,
             stop: 0.35,
             follow_up_floor: 0.52,
         },
@@ -508,6 +510,7 @@ fn a_bare_voiceprint_gets_the_default_thresholds() {
         Thresholds::default(),
         Thresholds {
             accept: ACCEPT_THRESHOLD,
+            window: WINDOW_THRESHOLD,
             stop: STOP_THRESHOLD,
             follow_up_floor: FOLLOW_UP_FLOOR
         }
@@ -531,6 +534,18 @@ fn stored_thresholds_out_of_range_are_refused() {
         },
         Thresholds {
             follow_up_floor: 0.95,
+            ..Thresholds::default()
+        },
+        Thresholds {
+            window: 0.30,
+            ..Thresholds::default()
+        },
+        Thresholds {
+            window: 0.65,
+            ..Thresholds::default()
+        },
+        Thresholds {
+            window: f32::NAN,
             ..Thresholds::default()
         },
     ] {
@@ -640,4 +655,111 @@ fn mix_counts_its_windows_and_its_trailing_part_at_the_floor() {
         "{:?}",
         cal.thresholds
     );
+}
+
+// --- window threshold ------------------------------------------------------------------------
+
+/// A real voice's 1 s windows score well under its whole commands: the window threshold stays
+/// at the default even when the owner's own windows are high (never raised by them).
+#[test]
+fn owner_windows_never_raise_the_window_threshold() {
+    let mut model = FakeModel::new(Scores::default());
+    let cal = calibrate(&mut model, &print(), &input(5, 3, 2)).unwrap();
+    assert!(
+        close(cal.thresholds.window, WINDOW_THRESHOLD),
+        "{:?}",
+        cal.thresholds
+    );
+    assert!(cal.thresholds.window < cal.thresholds.accept);
+}
+
+/// Low owner windows bring it down, never under MIN_WINDOW.
+#[test]
+fn low_owner_windows_lower_the_window_threshold_to_a_floor() {
+    for (owner_window, expected) in [(0.52, 0.47), (0.40, MIN_WINDOW)] {
+        let mut model = FakeModel::new(Scores {
+            owner_window,
+            ..Scores::default()
+        });
+        let cal = calibrate(&mut model, &print(), &input(5, 3, 2)).unwrap();
+        assert!(
+            close(cal.thresholds.window, expected),
+            "{owner_window}: {:?}",
+            cal.thresholds
+        );
+    }
+}
+
+/// Other voices' windows and a mix's lowest window keep it 0.05 below them.
+#[test]
+fn other_voice_windows_raise_the_window_threshold() {
+    let mut model = FakeModel::new(Scores {
+        other_window: 0.52,
+        ..Scores::default()
+    });
+    let cal = calibrate(&mut model, &print(), &input(5, 3, 2)).unwrap();
+    assert!(close(cal.thresholds.window, 0.57), "{:?}", cal.thresholds);
+    assert!(
+        close(cal.report.max_impostor_window, 0.52),
+        "{:?}",
+        cal.report
+    );
+    let mut model = FakeModel::new(Scores {
+        mix_window: 0.48,
+        ..Scores::default()
+    });
+    let cal = calibrate(&mut model, &print(), &with_mixes(1)).unwrap();
+    assert!(close(cal.thresholds.window, 0.53), "{:?}", cal.thresholds);
+}
+
+/// Raised over the owner's own windows: the enrollment is refused.
+#[test]
+fn window_threshold_over_the_owner_windows_refuses_the_calibration() {
+    // Acceptance passes (0.60 is 0.11 over the other voice); windows: 0.49 + 0.05 > 0.52.
+    let mut model = FakeModel::new(Scores {
+        owner_window: 0.52,
+        other_window: 0.49,
+        ..Scores::default()
+    });
+    let err = calibrate(&mut model, &print(), &input(5, 3, 2)).unwrap_err();
+    assert!(
+        matches!(err, CalibrationError::ThinMargin { accept, .. } if close(accept, 0.54)),
+        "{err:?}"
+    );
+}
+
+/// A profile stored before the window threshold (versions 1 and 2) reads with the default.
+#[test]
+fn an_older_profile_gets_the_default_window_threshold() {
+    let mut v1 = b"IFVP".to_vec();
+    v1.push(1);
+    for t in [0.62f32, 0.35, 0.52] {
+        v1.extend_from_slice(&t.to_le_bytes());
+    }
+    v1.extend_from_slice(&print().to_bytes());
+    let profile = VoiceProfile::from_bytes(&v1).unwrap();
+    assert_eq!(
+        profile.thresholds,
+        Thresholds {
+            accept: 0.62,
+            window: WINDOW_THRESHOLD,
+            stop: 0.35,
+            follow_up_floor: 0.52,
+        }
+    );
+    assert_eq!(profile.print, print());
+    assert_eq!(profile.wake_verifier, None);
+    // Written back with its window threshold, it reads the same.
+    assert_eq!(
+        VoiceProfile::from_bytes(&profile.to_bytes()).unwrap(),
+        profile
+    );
+    let mut v2 = v1.clone();
+    v2[4] = 2;
+    for x in verifier(0.42).weights.iter().chain([&-0.25, &0.42]) {
+        v2.extend_from_slice(&x.to_le_bytes());
+    }
+    let profile = VoiceProfile::from_bytes(&v2).unwrap();
+    assert_eq!(profile.thresholds.window, WINDOW_THRESHOLD);
+    assert_eq!(profile.wake_verifier, Some(verifier(0.42)));
 }

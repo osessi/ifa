@@ -982,6 +982,7 @@ fn calibrated_thresholds_reach_the_engine() {
         &mut cfg,
         &Thresholds {
             accept: 0.66,
+            window: 0.52,
             stop: 0.33,
             follow_up_floor: 0.55,
         },
@@ -989,10 +990,11 @@ fn calibrated_thresholds_reach_the_engine() {
     assert_eq!(
         (
             cfg.accept_threshold,
+            cfg.window_threshold,
             cfg.stop_threshold,
             cfg.follow_up_floor
         ),
-        (0.66, 0.33, 0.55)
+        (0.66, 0.52, 0.33, 0.55)
     );
 }
 
