@@ -664,6 +664,20 @@ describe('setup assistant — permissions, wake test, done', () => {
     await screen.findByRole('heading', { name: t.voice.title });
   });
 
+  it('reopened_completed_assistant_starts_at_welcome', async () => {
+    // « Revoir l'assistant »: setup completed, saved step 'done' (left by « Commencer »).
+    answers.setup_state = { step: 'done', completed: true };
+    render(<SetupView />);
+    await screen.findByRole('heading', { name: t.welcome.title });
+    expect(screen.queryByRole('button', { name: t.done.start })).toBeNull();
+    expect(cmds()).not.toContain('setup_complete');
+    // A first run left on the last screen still resumes there.
+    cleanup();
+    answers.setup_state = { step: 'done', completed: false };
+    render(<SetupView />);
+    await screen.findByRole('button', { name: t.done.start });
+  });
+
   it('commencer_completes_once', async () => {
     enrolled();
     settings['user.first_name'] = 'Koffi';

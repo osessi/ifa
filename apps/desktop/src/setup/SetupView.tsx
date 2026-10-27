@@ -96,7 +96,10 @@ export function SetupView() {
       void invoke<unknown>('settings_get', { key: 'agent.text_shortcut' })
         .then((v) => typeof v === 'string' && setShortcut(v))
         .catch(() => undefined);
-      setStep((s) => s ?? resumeStep(state.step, ctxOf(f)));
+      // « Revoir l'assistant » after « Commencer »: the saved step is still 'done', whose only
+      // button closes the window; a completed assistant opens at the start again.
+      const saved = f.completed && state.step === 'done' ? 'welcome' : state.step;
+      setStep((s) => s ?? resumeStep(saved, ctxOf(f)));
       attempts.current = 0;
       setSlow(false);
     } catch {
