@@ -31,9 +31,25 @@ const DETECT_SAMPLES: usize = 2 * SAMPLE_RATE as usize;
 /// sans amorce) : `(forme canonique, variantes)`, sans accents (voir [`fold`]). « il fa » (sans
 /// amorce) est écarté, trop proche de « il fait » mal entendu.
 const TRANSCRIPTION_VARIANTS: &[(&str, &[&str])] = &[
-    ("ifa", &["i fa", "y fa", "yfa"]),
+    (
+        "ifa",
+        &["i fa", "y fa", "yfa", "if a", "ifah", "hifa", "iffa"],
+    ),
     ("he fa", &["hey fa", "eh fa", "et fa"]),
 ];
+
+/// Variants taken only when whisper marks a pause right after them (« Il fa, quelle heure
+/// est-il ? ») and a command follows: alone or run on (« il fa beau »), they are « il fait »
+/// misheard.
+const PAUSED_VARIANTS: &[(&str, &[&str])] = &[("ifa", &["il fa"])];
+
+/// Interjections whisper may put before the wake word (« Euh, Ifa… », « Oh Ifa »), skipped
+/// before matching it; at most [`MAX_FILLERS`] of them. Not « dis »: « Dis Ifa » is a sentence
+/// about Ifa as often as a call.
+const LEADING_FILLERS: &[&str] = &[
+    "euh", "heu", "hum", "hm", "oh", "ah", "eh", "he", "hey", "ok", "okay",
+];
+const MAX_FILLERS: usize = 2;
 
 /// Interruption telle que whisper l'entend (« Fa, stop » rendu « Vastop », « Vastob. »,
 /// « Vastopes. »), en plus de « fa stop » et de « <mot d'éveil> stop ».
@@ -187,6 +203,8 @@ pub(crate) fn capped(command: &str) -> String {
 struct Matcher {
     /// Formes du mot d'éveil, les plus longues d'abord.
     wake: Vec<Vec<String>>,
+    /// [`PAUSED_VARIANTS`] of the configured words.
+    paused: Vec<Vec<String>>,
     stop: Vec<Vec<String>>,
     prompt: Vec<String>,
 }
@@ -194,6 +212,7 @@ struct Matcher {
 impl Matcher {
     fn new(words_cfg: &WakeWords) -> Self {
         let mut wake = Vec::new();
+        let mut paused = Vec::new();
         for word in std::iter::once(&words_cfg.primary).chain(&words_cfg.aliases) {
             let canonical = words(word);
             if canonical.is_empty() {
@@ -203,6 +222,11 @@ impl Matcher {
             for (form, variants) in TRANSCRIPTION_VARIANTS {
                 if *form == joined {
                     wake.extend(variants.iter().map(|v| words(v)));
+                }
+            }
+            for (form, variants) in PAUSED_VARIANTS {
+                if *form == joined {
+                    paused.extend(variants.iter().map(|v| words(v)));
                 }
             }
             wake.push(canonical);
@@ -215,9 +239,25 @@ impl Matcher {
         }));
         Self {
             wake,
+            paused,
             stop,
             prompt: words(WAKE_PROMPT),
         }
+    }
+
+    /// Command after a wake word starting at `tokens[0]` of `text`, if one does.
+    fn wake_at(&self, text: &str, tokens: &[Token]) -> Option<String> {
+        if let Some(f) = self.wake.iter().find(|f| starts_with(tokens, f)) {
+            return Some(capped(rest_after(text, &tokens[f.len() - 1])));
+        }
+        self.paused.iter().find_map(|f| {
+            if !starts_with(tokens, f) || tokens.len() == f.len() {
+                return None;
+            }
+            let end = tokens[f.len() - 1].end;
+            let paused = text[end..].starts_with([',', '.', '!', '?', ';', ':', '…']);
+            paused.then(|| capped(rest_after(text, &tokens[f.len() - 1])))
+        })
     }
 
     /// `text` sans l'amorce recopiée en tête ; vide si `text` n'est qu'une recopie, entière
@@ -255,12 +295,15 @@ impl Matcher {
                 WakeMatch::None
             };
         }
-        self.wake
+        // The wake word first, or after a filler or two (« Euh, Ifa »).
+        let fillers = tokens
             .iter()
-            .find(|f| starts_with(&tokens, f))
-            .map_or(WakeMatch::None, |f| WakeMatch::Wake {
-                command: capped(rest_after(text, &tokens[f.len() - 1])),
-            })
+            .take(MAX_FILLERS)
+            .take_while(|t| LEADING_FILLERS.contains(&t.word.as_str()))
+            .count();
+        (0..=fillers)
+            .find_map(|i| self.wake_at(text, &tokens[i..]))
+            .map_or(WakeMatch::None, |command| WakeMatch::Wake { command })
     }
 
     /// Le vocabulaire de l'interruption apparaît-il n'importe où dans `text` ?
