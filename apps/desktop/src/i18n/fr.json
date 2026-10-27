@@ -435,7 +435,8 @@
       "fieldLabel": "{placeholder} · {name}",
       "others": "Autres fournisseurs",
       "addOpenRouter": "Ajoutez votre clé OpenRouter ci-dessus.",
-      "addOther": "Ajoutez votre clé {name} ci-dessus, dans « Autres fournisseurs »."
+      "addOther": "Ajoutez votre clé {name} ci-dessus, dans « Autres fournisseurs ».",
+      "addCustom": "Ajoutez la clé de {name} dans Avancé › Fournisseurs personnalisés."
     },
     "endpoints": {
       "ollama": "Adresse d’Ollama",

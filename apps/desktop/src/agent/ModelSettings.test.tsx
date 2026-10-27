@@ -14,7 +14,9 @@ vi.mock('@tauri-apps/api/core', () => ({
     calls.push({ cmd, args });
     if (cmd === 'settings_get') return settings[args!.key as string] ?? null;
     if (cmd === 'settings_set') settings[args!.key as string] = args!.value;
-    return answers[cmd] ?? null;
+    const a = answers[cmd];
+    if (a instanceof Error) throw a;
+    return a ?? null;
   }),
 }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => undefined) }));
@@ -80,6 +82,47 @@ describe('Réglages › Modèles', () => {
     expect(sets('models.roles')[0]).toMatchObject({ vision: { provider: 'openrouter', model: 'v/eyes' } });
     // Its price shows, not « prix inconnu ».
     await screen.findByText(fmt(fr.prefs.roles.price, { price: '0,20 $ / 0,80 $' }).replace(/\s+/g, ' '), { normalizer: (s) => s.replace(/\s+/g, ' ') });
+  });
+
+  it('« Passer par OpenRouter » uses the listed entry, with its images flag and prices', async () => {
+    answers.provider_keys_status = { openrouter: true, anthropic: true };
+    settings['models.roles'] = { general: null, complex: null, vision: { provider: 'anthropic', model: 'v/eyes' } };
+    render(<ModelSettings />);
+    const fix = await screen.findByRole('button', { name: fr.prefs.other.useOpenRouter });
+    await waitFor(() => expect((fix as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(fix);
+    await waitFor(() => expect(sets('models.roles')).toHaveLength(1));
+    expect(sets('models.custom')[0]).toEqual([
+      { provider: 'openrouter', model: 'v/eyes', label: 'Vendor Eyes', priceInPerM: 0.2, priceOutPerM: 0.8, tools: true, vision: true },
+    ]);
+    expect(sets('models.roles')[0]).toMatchObject({ vision: { provider: 'openrouter', model: 'v/eyes' } });
+  });
+
+  it('« Passer par OpenRouter » keeps the old entry when the model is not listed', async () => {
+    answers.provider_keys_status = { openrouter: true, anthropic: true };
+    const old = { provider: 'anthropic', model: 'anthropic/unlisted', priceInPerM: 1, priceOutPerM: 2, tools: true, vision: true };
+    settings['models.custom'] = [old];
+    settings['models.roles'] = { general: null, complex: null, vision: { provider: 'anthropic', model: 'anthropic/unlisted' } };
+    render(<ModelSettings />);
+    fireEvent.click(await screen.findByRole('button', { name: fr.prefs.other.useOpenRouter }));
+    await waitFor(() => expect(sets('models.roles')).toHaveLength(1));
+    expect(sets('models.custom')[0]).toEqual([old, { ...old, provider: 'openrouter' }]);
+  });
+
+  it('a custom endpoint without its key says which key to add', async () => {
+    answers.custom_providers_get = [{ slug: 'mine', origin: 'https://x.test' }];
+    settings['models.custom'] = [{ provider: 'openai-compatible', model: 'm', baseUrl: 'https://x.test/v1', keySlug: 'mine', tools: true, vision: false }];
+    settings['models.roles'] = { general: { provider: 'openai-compatible', model: 'm', baseUrl: 'https://x.test/v1' }, complex: null, vision: null };
+    render(<ModelSettings />);
+    await screen.findByText(fmt(fr.prefs.keys.addCustom, { name: 'mine' }));
+  });
+
+  it('a failed OpenRouter list offers « Réessayer », not « Chargement… »', async () => {
+    answers.provider_keys_status = { openrouter: true };
+    answers.models_openrouter_catalog = new Error('offline');
+    render(<ModelSettings />);
+    await screen.findAllByRole('button', { name: fr.prefs.openrouter.retry });
+    expect(screen.queryByText(fr.prefs.openrouter.loading)).toBeNull();
   });
 
   it('offers the recommended OpenRouter preset first', async () => {

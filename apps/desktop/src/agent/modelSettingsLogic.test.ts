@@ -11,6 +11,7 @@ import {
   missingKey,
   openRouterOptions,
   parseOpenRouterModels,
+  rerouteToOpenRouter,
   isAllowedBaseUrl,
   isAllowedOllamaUrl,
   keyFields,
@@ -231,6 +232,17 @@ describe('OpenRouter first', () => {
     expect(defaultOtherProvider({})).toBe('openrouter');
     expect(defaultOtherProvider({ openrouter: true, anthropic: true })).toBe('openrouter');
     expect(defaultOtherProvider({ anthropic: true })).toBe('anthropic');
+  });
+
+  it('« Passer par OpenRouter » never turns images off blindly', () => {
+    const choice = { provider: 'anthropic', model: 'v/eyes' };
+    expect(rerouteToOpenRouter(choice, [], models)).toEqual({ entry: customFromOpenRouter(models[1]!) });
+    const old: CustomModel = { provider: 'anthropic', model: 'v/gone', priceInPerM: 1, priceOutPerM: 2, tools: true, vision: true };
+    expect(rerouteToOpenRouter({ provider: 'anthropic', model: 'v/gone' }, [old], null)).toEqual({ entry: { ...old, provider: 'openrouter' } });
+    // No old entry: wait for the list; listed nowhere: a plain choice.
+    expect(rerouteToOpenRouter({ provider: 'anthropic', model: 'v/none' }, [], null)).toBeNull();
+    expect(rerouteToOpenRouter({ provider: 'anthropic', model: 'v/none' }, [], [])).toBeNull();
+    expect(rerouteToOpenRouter({ provider: 'anthropic', model: 'v/none' }, [], models)).toEqual({ choice: { provider: 'openrouter', model: 'v/none' } });
   });
 
   it('spots an OpenRouter id typed for a direct provider', () => {

@@ -27,6 +27,7 @@ import {
   optionKey,
   parseCatalog,
   parseOpenRouterModels,
+  rerouteToOpenRouter,
   readCustomModels,
   readRoles,
   roleOptions,
@@ -318,6 +319,8 @@ function RoleRow({
   role,
   s,
   openRouter,
+  openRouterFailed,
+  onRetry,
   onChoose,
   onOther,
 }: {
@@ -325,6 +328,8 @@ function RoleRow({
   s: State;
   /** OpenRouter's list once its key is saved (`[]` while it loads), else `null`. */
   openRouter: OpenRouterModel[] | null;
+  openRouterFailed: boolean;
+  onRetry: () => void;
   onChoose: (role: CloudRole, choice: RoleChoice | null) => void;
   onOther: (role: CloudRole, model: CustomModel) => void;
 }) {
@@ -340,6 +345,7 @@ function RoleRow({
   const listed = current?.provider === 'openrouter' ? openRouter?.find((m) => m.id === current.model) : undefined;
   const price = known?.price ?? (listed ? formatPricePerM(listed.priceInPerM, listed.priceOutPerM) : null);
   const misrouted = current !== null && looksLikeOpenRouterId(current.provider, current.model);
+  const reroute = misrouted ? rerouteToOpenRouter(current, s.custom, openRouter) : null;
   return (
     <div className="role-row">
       <label className="role-label" htmlFor={`role-${role}`}>
@@ -385,7 +391,9 @@ function RoleRow({
             <span className="tag tag-warn">{fr.prefs.keys.absent}</span>{' '}
             {missing.kind === 'builtin' && missing.provider === 'openrouter'
               ? fr.prefs.keys.addOpenRouter
-              : fmt(fr.prefs.keys.addOther, { name: missing.kind === 'builtin' ? providerLabel(missing.provider) : missing.slug })}
+              : missing.kind === 'builtin'
+                ? fmt(fr.prefs.keys.addOther, { name: providerLabel(missing.provider) })
+                : fmt(fr.prefs.keys.addCustom, { name: missing.slug })}
           </p>
         )}
         {misrouted && (
@@ -394,10 +402,12 @@ function RoleRow({
             <Button
               variant="plain"
               size="small"
+              // Disabled until OpenRouter's list says whether the model reads images.
+              disabled={!reroute}
               onClick={() => {
-                const m = openRouter?.find((x) => x.id === current.model);
-                if (m) onOther(role, customFromOpenRouter(m));
-                else onChoose(role, { provider: 'openrouter', model: current.model });
+                if (!reroute) return;
+                if ('entry' in reroute) onOther(role, reroute.entry);
+                else onChoose(role, reroute.choice);
               }}
             >
               {fr.prefs.other.useOpenRouter}
@@ -408,6 +418,8 @@ function RoleRow({
           <OpenRouterPicker
             role={role}
             models={openRouter}
+            failed={openRouterFailed}
+            onRetry={onRetry}
             label={fmt(fr.prefs.openrouter.pickerLabel, { role: fr.prefs.roles[role] })}
             onPick={(m) => {
               setOther(false);
@@ -443,10 +455,15 @@ export function ModelSettings() {
   const [openRouter, setOpenRouter] = useState<OpenRouterModel[] | null>(null);
   const [openRouterFailed, setOpenRouterFailed] = useState(false);
   const hasOpenRouterKey = s?.keys.openrouter === true;
+  // Latest loaded state, and role writes one after another: two quick picks never write from the
+  // same stale lists (the second would drop the first).
+  const latest = useRef<State | null>(null);
+  const writes = useRef<Promise<void>>(Promise.resolve());
 
   const reload = useCallback(async () => {
     try {
       const next = await load();
+      latest.current = next;
       setS(next);
       setUnavailable(false);
       if (next.preset === 'premium_openai') setPremiumVariant('premium_openai');
@@ -495,16 +512,19 @@ export function ModelSettings() {
       ['models.preset', id],
     ]);
   };
+  const queued = (write: (now: State) => [string, unknown][]) => {
+    writes.current = writes.current.then(() => save(write(latest.current ?? s)));
+  };
   const chooseRole = (role: CloudRole, choice: RoleChoice | null) =>
-    void save([
-      ['models.roles', { ...s.roles, [role]: choice }],
+    queued((now) => [
+      ['models.roles', { ...now.roles, [role]: choice }],
       ['models.preset', 'custom'],
     ]);
   const useOther = (role: CloudRole, m: CustomModel) => {
     const choice: RoleChoice = { provider: m.provider, model: m.model, ...(m.baseUrl ? { baseUrl: m.baseUrl } : {}) };
-    void save([
-      ['models.custom', withCustomModel(s.custom, m)],
-      ['models.roles', { ...s.roles, [role]: choice }],
+    queued((now) => [
+      ['models.custom', withCustomModel(now.custom, m)],
+      ['models.roles', { ...now.roles, [role]: choice }],
       ['models.preset', 'custom'],
     ]);
   };
@@ -567,14 +587,7 @@ export function ModelSettings() {
       </SettingsGroup>
 
       <SettingsGroup id="models.roles" title={fr.prefs.roles.title}>
-        {hasOpenRouterKey && openRouterFailed && (
-          <p className="note note-error">
-            {fr.prefs.openrouter.failed}{' '}
-            <Button variant="plain" size="small" onClick={loadOpenRouter}>
-              {fr.prefs.openrouter.retry}
-            </Button>
-          </p>
-        )}
+
         <div className="role-row">
           <label className="role-label" htmlFor="role-local">
             {fr.prefs.roles.local_simple}
@@ -607,7 +620,10 @@ export function ModelSettings() {
           </div>
         </div>
         {CLOUD_ROLES.map((role) => (
-          <RoleRow key={role} role={role} s={s} openRouter={hasOpenRouterKey ? (openRouter ?? []) : null} onChoose={chooseRole} onOther={useOther} />
+          <RoleRow key={role} role={role} s={s} openRouter={hasOpenRouterKey ? (openRouter ?? []) : null}
+            openRouterFailed={openRouterFailed}
+            onRetry={loadOpenRouter}
+            onChoose={chooseRole} onOther={useOther} />
         ))}
       </SettingsGroup>
 

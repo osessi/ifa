@@ -2,6 +2,7 @@ import { useId, useState, type KeyboardEvent } from 'react';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import { Badge } from '../ui/Badge';
+import { Button } from '../ui/Button';
 import { PlainText } from '../ui/PlainText';
 import { formatPricePerM, openRouterOptions, type CloudRole, type OpenRouterModel } from './modelSettingsLogic';
 
@@ -15,11 +16,16 @@ export function OpenRouterPicker({
   role,
   models,
   label,
+  failed = false,
+  onRetry,
   onPick,
 }: {
   role: CloudRole;
   models: readonly OpenRouterModel[];
   label: string;
+  /** The list could not be loaded: an error and « Réessayer » instead of « Chargement… ». */
+  failed?: boolean;
+  onRetry: () => void;
   onPick: (m: OpenRouterModel) => void;
 }) {
   const id = useId();
@@ -46,6 +52,16 @@ export function OpenRouterPicker({
       setOpen(false);
     }
   };
+  if (failed && models.length === 0) {
+    return (
+      <p className="note note-error or-picker" role="status">
+        {t.failed}{' '}
+        <Button variant="plain" size="small" onClick={onRetry}>
+          {t.retry}
+        </Button>
+      </p>
+    );
+  }
   return (
     <div className="or-picker">
       <input

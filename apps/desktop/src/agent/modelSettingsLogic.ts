@@ -216,6 +216,26 @@ export const customFromOpenRouter = (m: OpenRouterModel): CustomModel => ({
   vision: m.vision,
 });
 
+/**
+ * « Passer par OpenRouter » for a model typed with a direct provider: OpenRouter's entry when
+ * listed, else the old entry's image flag and prices kept; `null` while the list is still needed
+ * (no old entry to copy: switching blind would turn images off).
+ */
+export function rerouteToOpenRouter(
+  choice: RoleChoice,
+  custom: CustomModel[],
+  list: readonly OpenRouterModel[] | null,
+): { entry: CustomModel } | { choice: RoleChoice } | null {
+  const listed = list?.find((m) => m.id === choice.model);
+  if (listed) return { entry: customFromOpenRouter(listed) };
+  const old = custom.find((m) => sameModel(m, choice));
+  if (old) {
+    const { baseUrl: _b, keySlug: _k, ...rest } = old;
+    return { entry: { ...rest, provider: 'openrouter' } };
+  }
+  return list && list.length > 0 ? { choice: { provider: 'openrouter', model: choice.model } } : null;
+}
+
 const price = new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 3 });
 
 /** Prix par million de jetons (entrée / sortie), `null` s'il n'est pas connu. */
