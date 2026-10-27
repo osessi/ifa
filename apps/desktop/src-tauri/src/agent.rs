@@ -180,6 +180,12 @@ pub async fn models_catalog(supervisor: State<'_, Supervisor>) -> Result<Value, 
     call(&supervisor, "models.catalog", json!({})).await
 }
 
+/// OpenRouter's public model list (no key, nothing about the owner), cached by the brain.
+#[tauri::command]
+pub async fn models_openrouter_catalog(supervisor: State<'_, Supervisor>) -> Result<Value, String> {
+    call(&supervisor, "models.openrouter_catalog", json!({})).await
+}
+
 #[tauri::command]
 pub async fn usage_summary(supervisor: State<'_, Supervisor>, days: u32) -> Result<Value, String> {
     call(

@@ -27,6 +27,7 @@ const COMMANDS: &[&str] = &[
     "taps_hardware",
     "models_status",
     "models_catalog",
+    "models_openrouter_catalog",
     "models_local_library",
     "models_local_download",
     "models_local_cancel",

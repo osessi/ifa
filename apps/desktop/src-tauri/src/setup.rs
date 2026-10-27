@@ -32,13 +32,14 @@ const TAPS_ENABLED_KEY: &str = "triggers.taps_enabled";
 const READ_ATTEMPTS: u32 = 3;
 
 /// The only settings the setup window writes (`setup_set`); `setup_set_params` checks each value.
-pub const SETUP_KEYS: [&str; 10] = [
+pub const SETUP_KEYS: [&str; 11] = [
     "user.first_name",
     "orb.eyes",
     "orb.rest",
     "ui.accent",
     "models.preset",
     "models.roles",
+    "models.custom",
     "ui.theme",
     STEP_KEY,
     VOICE_SKIPPED_KEY,
@@ -187,9 +188,18 @@ const SETUP_STEPS: [&str; 11] = [
     "done",
 ];
 /// `models.preset` values (`presetSettingSchema` in the protocol).
-const PRESETS: [&str; 5] = ["economique", "premium", "premium_openai", "local", "custom"];
+const PRESETS: [&str; 6] = [
+    "openrouter",
+    "economique",
+    "premium",
+    "premium_openai",
+    "local",
+    "custom",
+];
 /// Largest `models.roles` object written (four roles of a provider and a model id).
 const MAX_ROLES_BYTES: usize = 4096;
+/// Largest `models.custom` list written (the brain keeps 100 entries of a few hundred bytes).
+const MAX_CUSTOM_BYTES: usize = 65_536;
 
 /// Step 6's first-name rule (`validateFirstName`): a letter, then letters, spaces, apostrophes or
 /// hyphens, 40 at most; `null` clears it.
@@ -206,12 +216,27 @@ fn first_name_ok(v: &Value) -> bool {
     }
 }
 
+/// `models.custom` decides where a key goes (`baseUrl`, `keySlug`): setup may only list OpenRouter
+/// models (fixed address, OpenRouter's own key), each entry checked again by the brain.
+fn custom_models_ok(v: &Value) -> bool {
+    let Some(list) = v.as_array() else {
+        return false;
+    };
+    v.to_string().len() <= MAX_CUSTOM_BYTES
+        && list.iter().all(|m| {
+            m.get("provider") == Some(&json!("openrouter"))
+                && m.get("baseUrl").is_none()
+                && m.get("keySlug").is_none()
+        })
+}
+
 fn value_ok(key: &str, v: &Value) -> bool {
     let one_of = |allowed: &[&str]| v.as_str().is_some_and(|s| allowed.contains(&s));
     match key {
         "user.first_name" => first_name_ok(v),
         "models.preset" => v.is_null() || one_of(&PRESETS),
         "models.roles" => v.is_object() && v.to_string().len() <= MAX_ROLES_BYTES,
+        "models.custom" => custom_models_ok(v),
         "ui.theme" => one_of(&["system", "light", "dark"]),
         "orb.eyes" => one_of(&["almond", "soft", "pills"]),
         "orb.rest" => one_of(&["breathe", "still"]),
@@ -484,6 +509,7 @@ pub(crate) fn capability_permissions() -> Vec<String> {
         "provider_keys_status",
         "models_status",
         "models_catalog",
+        "models_openrouter_catalog",
         "models_local_library",
         "models_local_download",
         "models_local_cancel",
@@ -880,6 +906,11 @@ mod tests {
             ("models.preset", json!("economique")),
             ("models.preset", Value::Null),
             ("models.roles", roles),
+            ("models.preset", json!("openrouter")),
+            (
+                "models.custom",
+                json!([{ "provider": "openrouter", "model": "a/b", "tools": true, "vision": true }]),
+            ),
             ("ui.theme", json!("dark")),
             ("orb.eyes", json!("soft")),
             ("orb.rest", json!("still")),
@@ -899,7 +930,7 @@ mod tests {
                 json!({ "key": key, "value": good })
             );
         }
-        assert_eq!(SETUP_KEYS.len(), 10);
+        assert_eq!(SETUP_KEYS.len(), 11);
     }
 
     #[test]
@@ -914,6 +945,16 @@ mod tests {
             ("models.preset", json!("gratuit")),
             ("models.roles", json!("general")),
             ("models.roles", big_roles),
+            ("models.custom", json!({ "provider": "openrouter" })),
+            (
+                "models.custom",
+                json!([{ "provider": "openai-compatible", "model": "m", "baseUrl": "https://x.test/v1" }]),
+            ),
+            (
+                "models.custom",
+                json!([{ "provider": "openrouter", "model": "m", "keySlug": "other" }]),
+            ),
+            ("models.custom", json!(["x".repeat(MAX_CUSTOM_BYTES)])),
             ("ui.theme", json!("blue")),
             ("orb.eyes", json!("round")),
             ("orb.rest", json!("slow")),

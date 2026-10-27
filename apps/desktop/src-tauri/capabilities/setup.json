@@ -19,6 +19,7 @@
     "allow-provider-keys-status",
     "allow-models-status",
     "allow-models-catalog",
+    "allow-models-openrouter-catalog",
     "allow-models-local-library",
     "allow-models-local-download",
     "allow-models-local-cancel",
