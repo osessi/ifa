@@ -22,11 +22,10 @@
 //!   dépasse alors 0,70 ou le 5e centile du propriétaire, l'enrôlement est refusé
 //!   ([`CalibrationError::ThinMargin`]) ;
 //! - **fenêtres** (each 1 s window of a command's voice, judged after the whole command): the
-//!   default [`WINDOW_THRESHOLD`], lowered to `min(μ − 3σ, p5) − 0,05` of the owner's windows
-//!   when that is lower (never under [`MIN_WINDOW`], never above the acceptance threshold), then
-//!   raised to stay [`FLOOR_IMPOSTOR_MARGIN`] above other voices' windows and the mixes' lowest
-//!   windows; raised above the acceptance threshold or the owner's 5th percentile window, the
-//!   enrollment is refused ([`CalibrationError::ThinMargin`]). The owner's windows never raise
+//!   default [`WINDOW_THRESHOLD`] (also its lowest value, [`MIN_WINDOW`]), raised to stay
+//!   [`FLOOR_IMPOSTOR_MARGIN`] above other voices' windows and the mixes' lowest windows;
+//!   raised above the acceptance threshold or the owner's 5th percentile window, the
+//!   enrollment is refused ([`CalibrationError::ThinMargin`]). The owner's windows never move
 //!   it: recorded in the same sitting as the voiceprint, they score higher than later days;
 //! - **plancher de la suite** (audio de 0,75 à 1 s jugé seul) : les restes finaux courts que le
 //!   moteur juge au plancher, et des morceaux de 0,75 s de la voix des commandes (une suite
@@ -63,9 +62,9 @@ pub const MIN_SEPARATION: f32 = 0.02;
 /// Débuts du propriétaire dans les mélanges d'un souffle : « Ifa, » (≈ 0,86 s) et « Ifa, ouvre
 /// mes » (≈ 1,44 s), mesurés sur les fixtures.
 pub const MIX_OWNER_SAMPLES: [usize; 2] = [27 * FRAME, 45 * FRAME];
-/// Lowest window threshold: the owner's own windows can bring it under the default, never
-/// under this (another voice's 1 s chunks reach 0.445 on the fixtures).
-pub const MIN_WINDOW: f32 = 0.45;
+/// Lowest window threshold, the default: 0.05 over the best window of another voice on the
+/// fixtures (0.503). Calibration never lowers it.
+pub const MIN_WINDOW: f32 = WINDOW_THRESHOLD;
 /// Seuil d'interruption le plus bas.
 pub const MIN_STOP: f32 = 0.25;
 /// Marge retirée au plus bas score attendu du propriétaire.
@@ -587,14 +586,11 @@ pub fn calibrate(
         }
     }
 
-    // Windows: the default, or lower when the owner's own windows are (never under MIN_WINDOW),
-    // then raised to stay clear of other voices' windows. Never raised from the owner's scores:
-    // they come from the same sitting as the voiceprint and run higher than later days.
+    // Windows: the default, raised only to stay clear of other voices' windows. Never moved by
+    // the owner's scores: lowering would open the door to other voices, and raising from scores
+    // of the same sitting as the voiceprint (higher than later days) refused the owner.
     let max_impostor_window = max_of(impostor_windows.iter().copied());
-    let mut window = owner_threshold(&windows)
-        .map_or(WINDOW_THRESHOLD, |w| w.min(WINDOW_THRESHOLD))
-        .max(MIN_WINDOW)
-        .min(accept);
+    let mut window = MIN_WINDOW.min(accept);
     if !impostor_windows.is_empty() && window - max_impostor_window < FLOOR_IMPOSTOR_MARGIN {
         window = max_impostor_window + FLOOR_IMPOSTOR_MARGIN;
         let owner_window_low = if windows.is_empty() {

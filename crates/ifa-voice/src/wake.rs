@@ -331,7 +331,9 @@ impl Matcher {
     /// the wake word later in the sentence, or none at all; word counts only.
     fn miss_reason(&self, text: &str) -> String {
         let all = tokenize(text).len();
-        let rest = tokenize(self.strip_echo(text));
+        // Tokens and the text they index must be the same string (byte offsets).
+        let text = self.strip_echo(text);
+        let rest = tokenize(text);
         if all == 0 {
             return "empty transcript".into();
         }
@@ -370,6 +372,25 @@ mod miss_reason_tests {
             "wake word after 1 other words (3 words)"
         );
         assert_eq!(m.miss_reason("Il fait beau."), "no wake word in 3 words");
+    }
+
+    /// The echoed prompt is stripped before matching: offsets into the stripped text only.
+    #[test]
+    fn miss_reason_never_panics_on_stripped_or_multibyte_text() {
+        let m = Matcher::new(&WakeWords::default());
+        for text in [
+            "Ifa. Hé Fa. Fa, stop. Dis Ifà, ouvre 🎵 les fenêtres",
+            "Ifa. Hé Fa. Fa, stop. 🎵🎵 Il fa, écoute",
+            "Ifa. Hé Fa. Fa, stop. Bonjour Ifà",
+            "Œuf 🎵 Ifà, ça",
+            "Ifa. Hé Fa. Fa, stop. 日本語 Ifa",
+        ] {
+            let _ = m.miss_reason(text);
+        }
+        assert_eq!(
+            m.miss_reason("Ifa. Hé Fa. Fa, stop. Dis Ifà, ouvre 🎵"),
+            "wake word after 1 other words (3 words)"
+        );
     }
 }
 

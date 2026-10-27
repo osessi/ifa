@@ -448,7 +448,7 @@ fn profile_round_trips_through_the_vault_bytes() {
         print: print(),
         thresholds: Thresholds {
             accept: 0.63,
-            window: 0.55,
+            window: 0.58,
             stop: 0.35,
             follow_up_floor: 0.52,
         },
@@ -538,6 +538,10 @@ fn stored_thresholds_out_of_range_are_refused() {
         },
         Thresholds {
             window: 0.30,
+            ..Thresholds::default()
+        },
+        Thresholds {
+            window: 0.55,
             ..Thresholds::default()
         },
         Thresholds {
@@ -673,17 +677,18 @@ fn owner_windows_never_raise_the_window_threshold() {
     assert!(cal.thresholds.window < cal.thresholds.accept);
 }
 
-/// Low owner windows bring it down, never under MIN_WINDOW.
+/// Low owner windows never bring it down: under the default, another voice could pass.
 #[test]
-fn low_owner_windows_lower_the_window_threshold_to_a_floor() {
-    for (owner_window, expected) in [(0.52, 0.47), (0.40, MIN_WINDOW)] {
+fn low_owner_windows_never_lower_the_window_threshold() {
+    assert!(close(MIN_WINDOW, WINDOW_THRESHOLD));
+    for owner_window in [0.52, 0.40] {
         let mut model = FakeModel::new(Scores {
             owner_window,
             ..Scores::default()
         });
-        let cal = calibrate(&mut model, &print(), &input(5, 3, 2)).unwrap();
+        let cal = calibrate(&mut model, &print(), &input(5, 3, 0)).unwrap();
         assert!(
-            close(cal.thresholds.window, expected),
+            close(cal.thresholds.window, MIN_WINDOW),
             "{owner_window}: {:?}",
             cal.thresholds
         );
@@ -705,27 +710,11 @@ fn other_voice_windows_raise_the_window_threshold() {
         cal.report
     );
     let mut model = FakeModel::new(Scores {
-        mix_window: 0.48,
+        mix_window: 0.53,
         ..Scores::default()
     });
     let cal = calibrate(&mut model, &print(), &with_mixes(1)).unwrap();
-    assert!(close(cal.thresholds.window, 0.53), "{:?}", cal.thresholds);
-}
-
-/// Raised over the owner's own windows: the enrollment is refused.
-#[test]
-fn window_threshold_over_the_owner_windows_refuses_the_calibration() {
-    // Acceptance passes (0.60 is 0.11 over the other voice); windows: 0.49 + 0.05 > 0.52.
-    let mut model = FakeModel::new(Scores {
-        owner_window: 0.52,
-        other_window: 0.49,
-        ..Scores::default()
-    });
-    let err = calibrate(&mut model, &print(), &input(5, 3, 2)).unwrap_err();
-    assert!(
-        matches!(err, CalibrationError::ThinMargin { accept, .. } if close(accept, 0.54)),
-        "{err:?}"
-    );
+    assert!(close(cal.thresholds.window, 0.58), "{:?}", cal.thresholds);
 }
 
 /// A profile stored before the window threshold (versions 1 and 2) reads with the default.

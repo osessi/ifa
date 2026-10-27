@@ -2356,11 +2356,18 @@ fn short_follow_up_is_judged_against_the_floor() {
     let (events, _) = follow_up_with(at_cosine(0.45), short);
     assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
     assert!(events.all().iter().any(is_rejected));
-    // More than 1 s of audio: its 1 s windows are judged at the window threshold (0.50).
+    // More than 1 s of voice alone after « Ifa »: the follow-up as a whole is judged at the
+    // acceptance threshold (the joined check is carried by « Ifa »), its windows at 0.56.
     let long = frames_of(&wav_pcm("owner_ifa_cmd_2.wav"));
-    let (events, _) = follow_up_with(at_cosine(0.45), &long);
-    assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
-    let (events, _) = follow_up_with(at_cosine(0.55), &long);
+    for alone in [0.45, 0.55] {
+        let (events, calls) = follow_up_with(at_cosine(alone), &long);
+        assert_eq!(events.count(is_utterance), 0, "{alone}: {:?}", events.all());
+        assert!(events
+            .all()
+            .contains(&VoiceEvent::Rejected { score: alone }));
+        assert_eq!(calls.transcriptions(), 0);
+    }
+    let (events, _) = follow_up_with(at_cosine(0.65), &long);
     assert_eq!(events.count(is_utterance), 1, "{:?}", events.all());
 }
 

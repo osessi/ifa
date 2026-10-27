@@ -2181,10 +2181,27 @@ impl Core {
         ok
     }
 
-    /// Voix de la suite seule ([`windows_check`](Self::windows_check)).
+    /// Voix de la suite seule ([`windows_check`](Self::windows_check)). With 1 s of voice or
+    /// more, the follow-up as a whole must also pass the acceptance threshold: the joined check
+    /// is carried by the owner's « Ifa », and the windows alone are judged at the lower window
+    /// threshold.
     fn accept_follow_up(&mut self, segment: &Segment) -> Option<f32> {
         let print = self.print.clone()?;
-        self.windows_check(&print, &segment.pcm)
+        let mut whole = f32::INFINITY;
+        if voiced_samples(&segment.pcm, self.judge_floor) >= WINDOW_SAMPLES {
+            let emb = self.embed(&segment.pcm)?;
+            let (ok, score) = verify(&print, &emb, self.cfg.accept_threshold);
+            if !ok {
+                log::info!(
+                    "voice: voiceprint refused the follow-up as a whole: score {score:.2}, threshold {:.2}",
+                    self.cfg.accept_threshold
+                );
+                self.emit(VoiceEvent::Rejected { score });
+                return None;
+            }
+            whole = score;
+        }
+        Some(self.windows_check(&print, &segment.pcm)?.min(whole))
     }
 
     fn finish_push_to_talk(&mut self, ptt: PushToTalk, truncated: bool) {

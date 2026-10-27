@@ -49,11 +49,13 @@ pub const FOLLOW_UP_FLOOR: f32 = 0.49;
 /// Threshold of each 1 s window of a command's voice (the per-window check that keeps another
 /// voice from dictating the end of a one-breath command). A 1 s embedding scores well below the
 /// whole segment for a real voice: on a real device most of the owner's refused windows scored
-/// 0.57-0.58 while the whole segment scored 0.71-0.81, so judging windows at [`ACCEPT_THRESHOLD`] refused the
-/// owner. Measured on the fixtures (synthetic voices): another voice's 1 s chunks reach 0.445
-/// at most, and the lowest window of an owner-then-other one-breath mix is 0.375. 0.50 keeps a
-/// 0.05 margin above the former and refuses the latter by 0.12.
-pub const WINDOW_THRESHOLD: f32 = 0.50;
+/// 0.57-0.58 while the whole segment scored 0.71-0.81, so judging windows at
+/// [`ACCEPT_THRESHOLD`] refused the owner. Highest window of another voice measured on the
+/// fixtures (synthetic voices, `tests/engine.rs`): 0.503, a chopped other voice after the
+/// owner's « Ifa, ouvre mes »; one-breath and quieter mixes 0.31-0.375. 0.56 keeps a 0.05
+/// margin above them; the owner's real windows pass by only 0.01-0.02 (a thin margin, owner
+/// side).
+pub const WINDOW_THRESHOLD: f32 = 0.56;
 /// Durée minimale (0,75 s) de la suite d'un « Ifa » seul pour juger sa voix ; un segment du
 /// VAD dure au moins ~0,8 s (pré-roll, 250 ms de parole, 250 ms de silence).
 pub const FOLLOW_UP_MIN_SAMPLES: usize = 3 * SAMPLE_RATE as usize / 4;
