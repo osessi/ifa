@@ -259,7 +259,8 @@
 
 .role-row {
   display: grid;
-  grid-template-columns: 170px 1fr;
+  /* minmax(0, …): a long option or a form never widens the row past its card. */
+  grid-template-columns: minmax(0, 170px) minmax(0, 1fr);
   gap: var(--space-1) var(--space-3);
   padding: 6px 0;
   border-bottom: var(--hairline) solid var(--line);
@@ -269,8 +270,70 @@
   padding-top: 3px;
 }
 
+.role-body {
+  min-width: 0;
+}
+
 .role-body select {
   width: 100%;
+}
+
+.role-warn {
+  margin-top: var(--space-1);
+}
+
+/* OpenRouter's searchable list: in the page flow, scrolled inside its own box. */
+.or-picker {
+  margin-top: var(--space-1);
+}
+
+.or-picker > input {
+  width: 100%;
+  min-width: 0;
+}
+
+.or-list {
+  max-height: 260px;
+  margin: 4px 0 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--glass-field);
+}
+
+.or-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-s);
+  cursor: default;
+}
+
+.or-option[aria-selected='true'] {
+  background: var(--fill-strong);
+}
+
+.or-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--space-2);
+  font-size: var(--size-footnote);
+}
+
+.or-name,
+.or-id {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.key-others > summary {
+  margin: 6px 0;
+  cursor: default;
 }
 
 select,
@@ -304,6 +367,7 @@ textarea {
 .field {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 2px;
   font-size: var(--size-footnote);
   color: var(--text-2);
@@ -311,6 +375,8 @@ textarea {
 
 .field > input,
 .field > select {
+  min-width: 0;
+  max-width: 100%;
   color: var(--text);
   font-size: var(--size-body);
 }
@@ -334,6 +400,7 @@ textarea {
 .other-form {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 6px;
   margin-top: var(--space-2);
   padding: 10px;
@@ -341,8 +408,17 @@ textarea {
   background: var(--fill);
 }
 
+.other-form .inline-form {
+  flex-wrap: wrap;
+}
+
+.other-form .inline-form > .field {
+  flex: 1 1 120px;
+}
+
 .key-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   margin: 6px 0;

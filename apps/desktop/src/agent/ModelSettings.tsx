@@ -8,18 +8,25 @@ import { fmt, formatUsd } from '../i18n/format';
 import { Button } from '../ui/Button';
 import { notifySave } from '../ui/SaveToast';
 import { LocalLibrary, type LibraryInfo } from './LocalLibrary';
+import { OpenRouterPicker } from './OpenRouterPicker';
 import { PresetPicker } from './PresetPicker';
 import {
   CLOUD_ROLES,
   OTHER_MODEL_PROVIDERS,
   costTotals,
+  customFromOpenRouter,
+  defaultOtherProvider,
   fallbackNote,
+  formatPricePerM,
   isAllowedBaseUrl,
   isAllowedOllamaUrl,
-  keyFields,
+  keyBlock,
   localDay,
+  looksLikeOpenRouterId,
+  missingKey,
   optionKey,
   parseCatalog,
+  parseOpenRouterModels,
   readCustomModels,
   readRoles,
   roleOptions,
@@ -30,6 +37,7 @@ import {
   type CloudRole,
   type CustomModel,
   type KeyField,
+  type OpenRouterModel,
   type ReplyChannels,
   type RoleChoice,
   type RolesConfig,
@@ -193,15 +201,17 @@ export function KeyInput({
 function OtherModelForm({
   role,
   customProviders,
+  keys,
   onUse,
   onCancel,
 }: {
   role: CloudRole;
   customProviders: CustomProvider[];
+  keys: Record<string, boolean>;
   onUse: (model: CustomModel) => void;
   onCancel: () => void;
 }) {
-  const [provider, setProvider] = useState<string>('openai');
+  const [provider, setProvider] = useState<string>(() => defaultOtherProvider(keys));
   const [model, setModel] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
   const [vision, setVision] = useState(role === 'vision');
@@ -270,6 +280,14 @@ function OtherModelForm({
         </label>
       )}
       {urlBad && <p className="note note-error">{fr.prefs.other.invalidUrl}</p>}
+      {looksLikeOpenRouterId(provider, model) && (
+        <p className="note">
+          {fr.prefs.other.looksOpenRouter}{' '}
+          <Button variant="plain" size="small" onClick={() => setProvider('openrouter')}>
+            {fr.prefs.other.useOpenRouter}
+          </Button>
+        </p>
+      )}
       <label className="check">
         <input type="checkbox" checked={vision} onChange={(e) => setVision(e.target.checked)} />
         <span>{fr.prefs.other.vision}</span>
@@ -299,11 +317,14 @@ function OtherModelForm({
 function RoleRow({
   role,
   s,
+  openRouter,
   onChoose,
   onOther,
 }: {
   role: CloudRole;
   s: State;
+  /** OpenRouter's list once its key is saved (`[]` while it loads), else `null`. */
+  openRouter: OpenRouterModel[] | null;
   onChoose: (role: CloudRole, choice: RoleChoice | null) => void;
   onOther: (role: CloudRole, model: CustomModel) => void;
 }) {
@@ -314,7 +335,11 @@ function RoleRow({
   const known = options.find((o) => o.key === currentKey);
   const providers = [...new Set(options.map((o) => o.choice.provider))];
   const note = fallbackNote(role, s.roles);
-  const slot = s.status?.roles[role];
+  const missing = missingKey(current, s.keys, s.customKeys, s.custom);
+  // A model typed before its OpenRouter entry existed: its price is in OpenRouter's list.
+  const listed = current?.provider === 'openrouter' ? openRouter?.find((m) => m.id === current.model) : undefined;
+  const price = known?.price ?? (listed ? formatPricePerM(listed.priceInPerM, listed.priceOutPerM) : null);
+  const misrouted = current !== null && looksLikeOpenRouterId(current.provider, current.model);
   return (
     <div className="role-row">
       <label className="role-label" htmlFor={`role-${role}`}>
@@ -348,17 +373,52 @@ function RoleRow({
         </select>
         <p className="hint">
           {current
-            ? known?.price
-              ? fmt(fr.prefs.roles.price, { price: known.price })
+            ? price
+              ? fmt(fr.prefs.roles.price, { price })
               : known?.source === 'local'
                 ? providerLabel('local')
                 : fr.prefs.roles.priceUnknown
             : note && fr.prefs.roles.fallback[note]}
-          {current && slot && !slot.keyPresent && <span className="tag tag-warn">{fr.prefs.keys.absent}</span>}
         </p>
+        {missing && (
+          <p className="note role-warn" role="status">
+            <span className="tag tag-warn">{fr.prefs.keys.absent}</span>{' '}
+            {missing.kind === 'builtin' && missing.provider === 'openrouter'
+              ? fr.prefs.keys.addOpenRouter
+              : fmt(fr.prefs.keys.addOther, { name: missing.kind === 'builtin' ? providerLabel(missing.provider) : missing.slug })}
+          </p>
+        )}
+        {misrouted && (
+          <p className="note role-warn">
+            {fr.prefs.other.looksOpenRouter}{' '}
+            <Button
+              variant="plain"
+              size="small"
+              onClick={() => {
+                const m = openRouter?.find((x) => x.id === current.model);
+                if (m) onOther(role, customFromOpenRouter(m));
+                else onChoose(role, { provider: 'openrouter', model: current.model });
+              }}
+            >
+              {fr.prefs.other.useOpenRouter}
+            </Button>
+          </p>
+        )}
+        {openRouter && (
+          <OpenRouterPicker
+            role={role}
+            models={openRouter}
+            label={fmt(fr.prefs.openrouter.pickerLabel, { role: fr.prefs.roles[role] })}
+            onPick={(m) => {
+              setOther(false);
+              onOther(role, customFromOpenRouter(m));
+            }}
+          />
+        )}
         {other && (
           <OtherModelForm
             role={role}
+            keys={s.keys}
             customProviders={s.customProviders ?? []}
             onCancel={() => setOther(false)}
             onUse={(m) => {
@@ -380,6 +440,9 @@ export function ModelSettings() {
   const [s, setS] = useState<State | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [premiumVariant, setPremiumVariant] = useState<'premium' | 'premium_openai'>('premium');
+  const [openRouter, setOpenRouter] = useState<OpenRouterModel[] | null>(null);
+  const [openRouterFailed, setOpenRouterFailed] = useState(false);
+  const hasOpenRouterKey = s?.keys.openrouter === true;
 
   const reload = useCallback(async () => {
     try {
@@ -399,6 +462,17 @@ export function ModelSettings() {
     });
     return () => void off.then((f) => f());
   }, [reload]);
+
+  // OpenRouter's list (public, no key sent) is asked for only once its key is saved.
+  const loadOpenRouter = useCallback(() => {
+    setOpenRouterFailed(false);
+    invoke<unknown>('models_openrouter_catalog')
+      .then((v) => setOpenRouter(parseOpenRouterModels(v)))
+      .catch(() => setOpenRouterFailed(true));
+  }, []);
+  useEffect(() => {
+    if (hasOpenRouterKey && openRouter === null) loadOpenRouter();
+  }, [hasOpenRouterKey, openRouter, loadOpenRouter]);
 
   const save = async (pairs: [string, unknown][]) => {
     try {
@@ -435,7 +509,15 @@ export function ModelSettings() {
     ]);
   };
 
-  const fields = keyFields(s.roles, s.custom);
+  const keysView = keyBlock(s.roles);
+  const keyRow = (f: KeyField) => (
+    <KeyInput
+      key={f.kind === 'builtin' ? f.provider : `custom:${f.slug}`}
+      field={f}
+      present={f.kind === 'builtin' ? s.keys[f.provider] === true : s.customKeys[f.slug] === true}
+      onSaved={() => void reload()}
+    />
+  );
   const totals = costTotals(s.usage, localDay(new Date()));
   const presetCard = s.preset === 'premium_openai' ? 'premium' : s.preset;
   const local = s.status?.local;
@@ -449,7 +531,7 @@ export function ModelSettings() {
           label={fr.prefs.preset.title}
           selected={presetCard}
           onSelect={(id) => choosePreset(id === 'premium' ? premiumVariant : (id as PresetId | 'custom'))}
-          cards={(['economique', 'premium', 'local', 'custom'] as const).map((id) => ({
+          cards={(['openrouter', 'economique', 'premium', 'local', 'custom'] as const).map((id) => ({
             id,
             title: fr.prefs.preset[id],
             hint: fr.prefs.preset[`${id}Hint`],
@@ -475,7 +557,24 @@ export function ModelSettings() {
         />
       </SettingsGroup>
 
+      <SettingsGroup id="models.keys" title={fr.prefs.keys.title}>
+        <p className="hint">{fr.prefs.keys.hint}</p>
+        {keyRow({ kind: 'builtin', provider: 'openrouter' })}
+        <details className="key-others" open={keysView.othersOpen}>
+          <summary>{fr.prefs.keys.others}</summary>
+          {keysView.others.map((p) => keyRow({ kind: 'builtin', provider: p }))}
+        </details>
+      </SettingsGroup>
+
       <SettingsGroup id="models.roles" title={fr.prefs.roles.title}>
+        {hasOpenRouterKey && openRouterFailed && (
+          <p className="note note-error">
+            {fr.prefs.openrouter.failed}{' '}
+            <Button variant="plain" size="small" onClick={loadOpenRouter}>
+              {fr.prefs.openrouter.retry}
+            </Button>
+          </p>
+        )}
         <div className="role-row">
           <label className="role-label" htmlFor="role-local">
             {fr.prefs.roles.local_simple}
@@ -508,19 +607,7 @@ export function ModelSettings() {
           </div>
         </div>
         {CLOUD_ROLES.map((role) => (
-          <RoleRow key={role} role={role} s={s} onChoose={chooseRole} onOther={useOther} />
-        ))}
-      </SettingsGroup>
-
-      <SettingsGroup id="models.keys" title={fr.prefs.keys.title}>
-        <p className="hint">{fields.length ? fr.prefs.keys.hint : fr.prefs.keys.none}</p>
-        {fields.map((f) => (
-          <KeyInput
-            key={f.kind === 'builtin' ? f.provider : `custom:${f.slug}`}
-            field={f}
-            present={f.kind === 'builtin' ? s.keys[f.provider] === true : s.customKeys[f.slug] === true}
-            onSaved={() => void reload()}
-          />
+          <RoleRow key={role} role={role} s={s} openRouter={hasOpenRouterKey ? (openRouter ?? []) : null} onChoose={chooseRole} onOther={useOther} />
         ))}
       </SettingsGroup>
 
