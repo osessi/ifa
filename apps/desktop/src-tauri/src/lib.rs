@@ -439,7 +439,8 @@ fn check_provider_binding_window(label: &str) -> Result<(), String> {
 }
 
 /// Réglages qui décident où part une clé ou ce qu'un modèle reçoit : écrits seulement depuis la
-/// fenêtre des réglages. Toute future clé de ce genre commence par l'un de ces préfixes.
+/// fenêtre des réglages. Toute future clé de ce genre commence par l'un de ces préfixes. Seule
+/// exception : l'assistant ajoute un modèle OpenRouter vérifié (`setup_add_openrouter_model`).
 const PROVIDER_BINDING_PREFIXES: [&str; 3] =
     ["models.custom", "models.dashscope.", "models.provider."];
 
@@ -1469,6 +1470,7 @@ pub fn run() {
             taps::taps_hardware,
             agent::models_status,
             agent::models_catalog,
+            agent::models_openrouter_catalog,
             agent::models_local_library,
             agent::models_local_download,
             agent::models_local_cancel,
@@ -1490,6 +1492,7 @@ pub fn run() {
             setup::setup_open,
             setup::setup_state,
             setup::setup_set,
+            setup::setup_add_openrouter_model,
             setup::setup_complete,
             denied_apps_set,
             denied_apps_get,
@@ -2104,6 +2107,7 @@ mod tests {
                         "automation_act",
                         "models_status",
                         "models_catalog",
+                        "models_openrouter_catalog",
                         "models_local_library",
                         "models_local_download",
                         "models_local_cancel",

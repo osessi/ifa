@@ -38,7 +38,8 @@ import { Wordmark } from '../ui/Wordmark';
 import { Enroll } from '../voice/Enroll';
 import { ZoneEditorView, type ZoneState } from '../zone/ZoneEditor';
 import { ZoneSelection } from '../zone/ZoneOverlay';
-import { LONG, answers, fakeAnswer, now } from './fixtures';
+import { LONG, answers, fakeAnswer, now, settingsValues } from './fixtures';
+import { ModelSettings } from '../agent/ModelSettings';
 import { OwnerReview } from './OwnerReview';
 import { DemoTour } from '../demo/DemoTour';
 import './gallery.css';
@@ -61,7 +62,7 @@ mockIPC((cmd, args) => {
     for (const id of listeners.get(a.event) ?? []) run(id, { event: a.event, id, payload: a.payload });
     return null;
   }
-  return fakeAnswer(cmd, args as { params?: { kind?: string } });
+  return fakeAnswer(cmd, args as { params?: { kind?: string }; key?: string });
 });
 
 const STATES: readonly OrbState[] = ['sleeping', 'listening', 'thinking', 'consulting', 'acting', 'confirming', 'speaking', 'error', 'offline'];
@@ -84,6 +85,10 @@ const PAGES: Record<string, Page> = {
   'zone-editor': { label: 'Capture de zone · éditeur', size: [720, 560] },
   ...Object.fromEntries(SETUP_STEPS.map((s): [string, Page] => [`setup:${s}`, { label: `Assistant · ${s}`, size: [720, 640] }])),
   settings: { label: fr.prefs.title, size: [800, 620] },
+  // Réglages › Modèles alone: without any key, then with the OpenRouter key (narrow frame: nothing may overflow).
+  'models:nokey': { label: 'Modèles · aucune clé', size: [640, 760] },
+  'models:openrouter': { label: 'Modèles · clé OpenRouter', size: [640, 900] },
+  'models:narrow': { label: 'Modèles · fenêtre étroite', size: [440, 900] },
   bubble: { label: 'Bulle · confirmation', size: [320, 240] },
   ask: { label: 'Demander', size: [360, 52] },
   panel: { label: 'Panneau', size: [360, 560] },
@@ -176,7 +181,35 @@ export function Gallery() {
   );
 }
 
+/** Settings of the « Modèles » gallery pages: an OpenRouter key, one model typed for the wrong provider, one key missing. */
+function modelsScenario(page: string) {
+  for (const k of Object.keys(settingsValues)) delete settingsValues[k];
+  answers.provider_keys_status = {};
+  if (page === 'models:nokey') return;
+  answers.provider_keys_status = { openrouter: true };
+  settingsValues['models.preset'] = 'custom';
+  settingsValues['models.custom'] = [
+    { provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash-1017', label: 'DeepSeek: DeepSeek V4.1 Flash 1017', priceInPerM: 0.3, priceOutPerM: 1.2, tools: true, vision: true },
+  ];
+  settingsValues['models.roles'] = {
+    general: { provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash-1017' },
+    complex: { provider: 'anthropic', model: 'anthropic/claude-haiku-5.5' },
+    vision: { provider: 'dashscope', model: 'qwen-vl' },
+  };
+}
+
 function Window({ page }: { page: string }) {
+  if (page.startsWith('models:')) {
+    modelsScenario(page);
+    return (
+      <div className="settings-pane prefs-body">
+        <div className="settings-content">
+          <ModelSettings />
+        </div>
+      </div>
+    );
+  }
+  modelsScenario('models:nokey');
   if (page.startsWith('setup:')) {
     const step = page.slice(6) as SetupStep;
     answers.setup_state = { step, completed: false };

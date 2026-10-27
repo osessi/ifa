@@ -140,6 +140,102 @@ export function keyFields(roles: RolesConfig, custom: CustomModel[]): KeyField[]
   return fields;
 }
 
+/** Keyed providers other than OpenRouter, shown under « Autres fournisseurs ». */
+export const OTHER_KEYED_PROVIDERS: readonly KeyedProvider[] = KEYED_PROVIDERS.filter((p) => p !== 'openrouter');
+
+/**
+ * The « Clés d'API » block: OpenRouter always first (one key, every model), then the other
+ * providers, folded unless a role uses one of them. Independent of which roles are set.
+ */
+export function keyBlock(roles: RolesConfig): { others: readonly KeyedProvider[]; othersOpen: boolean } {
+  const used = CLOUD_ROLES.some((r) => (OTHER_KEYED_PROVIDERS as readonly string[]).includes(roles[r]?.provider ?? ''));
+  return { others: OTHER_KEYED_PROVIDERS, othersOpen: used };
+}
+
+/** The key a role's model needs but which is not saved; `null` if none is missing. */
+export function missingKey(choice: RoleChoice | null, keys: Record<string, boolean>, customKeys: Record<string, boolean>, custom: CustomModel[]): KeyField | null {
+  if (!choice) return null;
+  if ((KEYED_PROVIDERS as readonly string[]).includes(choice.provider)) {
+    return keys[choice.provider] === true ? null : { kind: 'builtin', provider: choice.provider as KeyedProvider };
+  }
+  if (choice.provider !== 'openai-compatible') return null;
+  const slug = custom.find((m) => sameModel(m, choice))?.keySlug;
+  return slug && customKeys[slug] !== true ? { kind: 'custom', slug } : null;
+}
+
+/** « Autre modèle » provider: OpenRouter when its key is saved (or none is), else the first saved key's. */
+export function defaultOtherProvider(keys: Record<string, boolean>): KeyedProvider {
+  if (keys.openrouter === true) return 'openrouter';
+  return KEYED_PROVIDERS.find((p) => keys[p] === true) ?? 'openrouter';
+}
+
+/** An OpenRouter-style id (`vendor/model`) typed for a direct provider: it would fail there. */
+export const looksLikeOpenRouterId = (provider: string, model: string): boolean =>
+  model.includes('/') && (OTHER_KEYED_PROVIDERS as readonly string[]).includes(provider);
+
+/** A model of OpenRouter's list (brain `models.openrouter_catalog`, tool-capable models only). */
+export interface OpenRouterModel {
+  id: string;
+  label: string;
+  vision: boolean;
+  priceInPerM: number | null;
+  priceOutPerM: number | null;
+}
+
+/** Answer of `models_openrouter_catalog`; invalid entries are skipped. */
+export function parseOpenRouterModels(payload: unknown): OpenRouterModel[] {
+  if (!isObject(payload) || !Array.isArray(payload.models)) return [];
+  return payload.models.filter((m): m is OpenRouterModel => {
+    if (!isObject(m)) return false;
+    return typeof m.id === 'string' && m.id.trim() !== '' && typeof m.label === 'string' && typeof m.vision === 'boolean' && isPrice(m.priceInPerM) && isPrice(m.priceOutPerM);
+  });
+}
+
+/** Picker rows for a role: image-reading models only for `vision`, filtered by the typed words. */
+export function openRouterOptions(models: readonly OpenRouterModel[], role: CloudRole, query: string, limit = 60): OpenRouterModel[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const out: OpenRouterModel[] = [];
+  for (const m of models) {
+    if (role === 'vision' && !m.vision) continue;
+    const hay = `${m.label} ${m.id}`.toLowerCase();
+    if (!words.every((w) => hay.includes(w))) continue;
+    out.push(m);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/** The `models.custom` entry a picked OpenRouter model becomes: provider, id, images and prices set. */
+export const customFromOpenRouter = (m: OpenRouterModel): CustomModel => ({
+  provider: 'openrouter',
+  model: m.id,
+  label: m.label.slice(0, 100),
+  priceInPerM: m.priceInPerM,
+  priceOutPerM: m.priceOutPerM,
+  tools: true,
+  vision: m.vision,
+});
+
+/**
+ * « Passer par OpenRouter » for a model typed with a direct provider: OpenRouter's entry when
+ * listed, else the old entry's image flag and prices kept; `null` while the list is still needed
+ * (no old entry to copy: switching blind would turn images off).
+ */
+export function rerouteToOpenRouter(
+  choice: RoleChoice,
+  custom: CustomModel[],
+  list: readonly OpenRouterModel[] | null,
+): { entry: CustomModel } | { choice: RoleChoice } | null {
+  const listed = list?.find((m) => m.id === choice.model);
+  if (listed) return { entry: customFromOpenRouter(listed) };
+  const old = custom.find((m) => sameModel(m, choice));
+  if (old) {
+    const { baseUrl: _b, keySlug: _k, ...rest } = old;
+    return { entry: { ...rest, provider: 'openrouter' } };
+  }
+  return list && list.length > 0 ? { choice: { provider: 'openrouter', model: choice.model } } : null;
+}
+
 const price = new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 3 });
 
 /** Prix par million de jetons (entrée / sortie), `null` s'il n'est pas connu. */

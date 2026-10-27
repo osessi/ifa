@@ -67,7 +67,12 @@ describe('catalogue', () => {
   });
 
   it('presets_have_expected_shape', () => {
-    expect(Object.keys(PRESETS).sort()).toEqual(['economique', 'local', 'premium', 'premium_openai']);
+    expect(Object.keys(PRESETS).sort()).toEqual(['economique', 'local', 'openrouter', 'premium', 'premium_openai']);
+    // Owner's recommended setup: one OpenRouter key.
+    expect(PRESETS.openrouter).toEqual({ general: 'deepseek/deepseek-v4.1-flash-1017', complex: 'anthropic/claude-haiku-5.5', vision: 'anthropic/claude-haiku-5.5' });
+    expect(providersNeeded(applyPreset('openrouter'))).toEqual(['openrouter']);
+    // V4.1 Flash beats V4 Pro 0813 for less: the direct-DeepSeek preset uses it for both text roles.
+    expect(PRESETS.economique).toMatchObject({ general: 'deepseek-flash', complex: 'deepseek-flash' });
     expect(PRESETS.local).toEqual({});
     const providerOf = (preset: PresetId, slot: 'general' | 'complex' | 'vision') =>
       catalogEntry(PRESETS[preset][slot]!)!.provider;

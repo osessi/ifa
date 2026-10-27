@@ -34,11 +34,13 @@ export const CATALOG: readonly CatalogEntry[] = [
   // `deepseek-v4-flash` est accepté mais retiré) ; `deepseek-v4-pro` par DeepSeek-V4-Pro-0813.
   // Tarif double aux heures de pointe (01:00-04:00 et 06:00-10:00 UTC, lun.-ven.) : on retient
   // le tarif de pointe, entrée hors cache (majorant ; hors pointe : 0,15/0,60 et 0,66/1,98).
+  // V4.1 Flash 1017 also holds complex tasks: Artificial Analysis ranks it above V4 Pro 0813, for
+  // less (owner's benchmark study, 2026-10-27); V4 Pro stays listed as a choice.
   {
     id: 'deepseek-flash',
     provider: 'deepseek',
-    label: 'DeepSeek V4 Flash',
-    roles: ['general'],
+    label: 'DeepSeek V4.1 Flash',
+    roles: ['general', 'complex'],
     // Not used for images: the vision role goes to Qwen (owner ruling, step 4).
     vision: false,
     priceInPerM: 0.3,
@@ -139,6 +141,29 @@ export const CATALOG: readonly CatalogEntry[] = [
     priceOutPerM: 10,
     verifiedAt: '2026-10-20',
   },
+  // OpenRouter — https://openrouter.ai/api/v1/models, read on 2026-10-27: one key for every model.
+  // DeepSeek: peak-hour price kept (upper bound; off-peak 0.15/0.60). It reads images, but the
+  // vision role goes to Haiku (owner's choice). Haiku: price of requests ≤ 100,000 tokens.
+  {
+    id: 'deepseek/deepseek-v4.1-flash-1017',
+    provider: 'openrouter',
+    label: 'DeepSeek V4.1 Flash',
+    roles: ['general', 'complex'],
+    vision: true,
+    priceInPerM: 0.3,
+    priceOutPerM: 1.2,
+    verifiedAt: '2026-10-27',
+  },
+  {
+    id: 'anthropic/claude-haiku-5.5',
+    provider: 'openrouter',
+    label: 'Claude Haiku 5.5',
+    roles: ['general', 'complex', 'vision'],
+    vision: true,
+    priceInPerM: 0.1,
+    priceOutPerM: 0.5,
+    verifiedAt: '2026-10-27',
+  },
 ];
 
 /** Préréglage : identifiant du catalogue par rôle ; un rôle absent n'est pas configuré. */
@@ -149,7 +174,9 @@ export type Preset = Partial<Record<CloudRole, string>>;
  * proposée dans l'interface. `local_simple` reste toujours le modèle local par palier.
  */
 export const PRESETS: Readonly<Record<PresetId, Readonly<Preset>>> = {
-  economique: { general: 'deepseek-flash', complex: 'deepseek-v4-pro', vision: 'qwen3.7-flash' },
+  // The recommended setup (owner's benchmark study): one OpenRouter key for every role.
+  openrouter: { general: 'deepseek/deepseek-v4.1-flash-1017', complex: 'anthropic/claude-haiku-5.5', vision: 'anthropic/claude-haiku-5.5' },
+  economique: { general: 'deepseek-flash', complex: 'deepseek-flash', vision: 'qwen3.7-flash' },
   premium: { general: 'claude-sonnet-5-5', complex: 'claude-opus-5-5', vision: 'claude-sonnet-5-5' },
   premium_openai: { general: 'gpt-6.1-sol', complex: 'gpt-6.1-sol', vision: 'gpt-6.1-sol' },
   local: {},

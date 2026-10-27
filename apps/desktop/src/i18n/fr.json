@@ -357,8 +357,10 @@
     "welcome": "Bienvenue ! Choisissez d’abord comment Ifa répond : vous pourrez tout changer plus tard.",
     "preset": {
       "title": "Préréglage",
+      "openrouter": "Recommandé (OpenRouter)",
+      "openrouterHint": "Une seule clé OpenRouter pour tous les rôles : le meilleur équilibre qualité-prix selon nos essais.",
       "economique": "Économique",
-      "economiqueHint": "Le meilleur rapport qualité-prix, pour tous les jours.",
+      "economiqueHint": "Directement chez DeepSeek et Qwen : petits prix, deux clés.",
       "premium": "Pro",
       "premiumHint": "Les modèles les plus capables, chez Anthropic ou OpenAI.",
       "premiumClaude": "Anthropic",
@@ -397,6 +399,19 @@
       "localSummary": "{model} · {state} · {residency}",
       "localNone": "—"
     },
+    "openrouter": {
+      "search": "Rechercher un modèle OpenRouter…",
+      "searchVision": "Rechercher un modèle OpenRouter qui lit les images…",
+      "pickerLabel": "Modèle OpenRouter · {role}",
+      "loading": "Chargement de la liste OpenRouter…",
+      "noMatch": "Aucun modèle ne correspond.",
+      "price": "{price} / M jetons",
+      "priceUnknown": "prix variable",
+      "vision": "lit les images",
+      "tools": "outils",
+      "failed": "La liste des modèles OpenRouter n’a pas pu être chargée.",
+      "retry": "Réessayer"
+    },
     "other": {
       "provider": "Fournisseur",
       "model": "Identifiant du modèle",
@@ -406,17 +421,22 @@
       "priceOut": "Prix sortie ($ / M)",
       "use": "Utiliser ce modèle",
       "customProviderOption": "{slug} ({origin})",
-      "invalidUrl": "Adresse refusée : https, ou http seulement sur ce Mac (localhost, 127.0.0.1), sans identifiant dans l’adresse."
+      "invalidUrl": "Adresse refusée : https, ou http seulement sur ce Mac (localhost, 127.0.0.1), sans identifiant dans l’adresse.",
+      "looksOpenRouter": "Cet identifiant est celui d’un modèle OpenRouter.",
+      "useOpenRouter": "Passer par OpenRouter"
     },
     "keys": {
       "title": "Clés d’API",
-      "hint": "Seules les clés des fournisseurs choisis sont demandées. Elles vont directement dans le trousseau du Mac.",
-      "none": "Aucune clé nécessaire avec ces choix.",
+      "hint": "OpenRouter donne accès à tous les modèles avec une seule clé. Vos clés vont directement dans le trousseau sécurisé du système, jamais ailleurs.",
       "present": "clé enregistrée",
       "absent": "aucune clé",
       "placeholder": "Coller la clé",
       "delete": "Effacer la clé",
-      "fieldLabel": "{placeholder} · {name}"
+      "fieldLabel": "{placeholder} · {name}",
+      "others": "Autres fournisseurs",
+      "addOpenRouter": "Ajoutez votre clé OpenRouter ci-dessus.",
+      "addOther": "Ajoutez votre clé {name} ci-dessus, dans « Autres fournisseurs ».",
+      "addCustom": "Ajoutez la clé de {name} dans Avancé › Fournisseurs personnalisés."
     },
     "endpoints": {
       "ollama": "Adresse d’Ollama",
@@ -1630,9 +1650,13 @@
       "presetsLabel": "Préréglage",
       "recommended": "Recommandé",
       "presets": {
+        "openrouter": {
+          "title": "OpenRouter",
+          "hint": "Une seule clé pour tous les rôles : le meilleur équilibre qualité-prix."
+        },
         "economique": {
           "title": "Économique",
-          "hint": "Le meilleur rapport qualité-prix, pour tous les jours."
+          "hint": "Petits prix, directement chez les fournisseurs : deux clés."
         },
         "premium": {
           "title": "Pro",
@@ -1677,7 +1701,11 @@
         "openrouter": "OpenRouter : une seule clé pour tous les modèles.",
         "other": "Un service compatible OpenAI, ou Ollama : réglez-le dans Réglages › Modèles.",
         "openSettings": "Ouvrir Réglages › Modèles",
-        "noVision": "Pour voir l’écran, choisissez aussi un modèle d’images dans Réglages › Modèles."
+        "noVision": "Pour voir l’écran, choisissez aussi un modèle d’images dans Réglages › Modèles.",
+        "openrouterKey": "Collez votre clé OpenRouter : une seule clé donne accès à tous les modèles.",
+        "pickTitle": "Un modèle par rôle",
+        "picked": "Modèle choisi : {model}",
+        "otherService": "Un autre service"
       }
     },
     "speech": {
