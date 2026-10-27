@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { OPENROUTER_MODELS_URL, OpenRouterCatalog, parseOpenRouterModels } from '../src/models/openrouter.js';
+import { MAX_BODY_BYTES, OPENROUTER_MODELS_URL, OpenRouterCatalog, parseOpenRouterModels } from '../src/models/openrouter.js';
 
 const BODY = {
   data: [
@@ -50,6 +50,27 @@ describe('OpenRouter catalogue', () => {
     // Within the retry delay, no new request.
     await cat.list();
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('strips control and bidirectional characters from names', () => {
+    const [m] = parseOpenRouterModels({ data: [{ id: 'v/x', name: 'Good\u202e lebaL\u0007\u2066', supported_parameters: ['tools'] }] });
+    expect(m!.label).toBe('Good lebaL');
+    const [n] = parseOpenRouterModels({ data: [{ id: 'v/y', name: '\u202e\u0000', supported_parameters: ['tools'] }] });
+    expect(n!.label).toBe('v/y');
+  });
+
+  it('keeps the list under the RPC frame', () => {
+    const data = Array.from({ length: 2_000 }, (_, i) => ({ id: `vendor/${'m'.repeat(180)}-${i}`, name: 'n'.repeat(100), supported_parameters: ['tools'] }));
+    const list = parseOpenRouterModels({ data });
+    expect(list.length).toBeLessThan(2_000);
+    expect(JSON.stringify({ models: list }).length).toBeLessThan(1_000_000);
+  });
+
+  it('refuses a body over the byte cap', async () => {
+    const big = new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(MAX_BODY_BYTES + 1)); c.close(); } }));
+    await expect(new OpenRouterCatalog((async () => big) as typeof fetch).list()).rejects.toThrow(/trop grande/);
+    const declared = new Response('{}', { headers: { 'content-length': String(MAX_BODY_BYTES + 1) } });
+    await expect(new OpenRouterCatalog((async () => declared) as typeof fetch).list()).rejects.toThrow(/trop grande/);
   });
 
   it('fails when nothing was ever fetched', async () => {
