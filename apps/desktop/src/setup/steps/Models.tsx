@@ -15,8 +15,25 @@ import fr from '../../i18n/fr.json';
 import { fmt, formatBytes } from '../../i18n/format';
 import type { LibraryInfo } from '../../agent/LocalLibrary';
 import { KeyInput } from '../../agent/ModelSettings';
+import { OpenRouterPicker } from '../../agent/OpenRouterPicker';
 import { PresetPicker } from '../../agent/PresetPicker';
-import { KEYED_PROVIDERS, parseCatalog, readRoles, rolesForPreset, type Catalog, type KeyedProvider, type RolesConfig } from '../../agent/modelSettingsLogic';
+import {
+  CLOUD_ROLES,
+  KEYED_PROVIDERS,
+  customFromOpenRouter,
+  parseCatalog,
+  parseOpenRouterModels,
+  readCustomModels,
+  readRoles,
+  rolesForPreset,
+  withCustomModel,
+  type Catalog,
+  type CloudRole,
+  type CustomModel,
+  type KeyedProvider,
+  type OpenRouterModel,
+  type RolesConfig,
+} from '../../agent/modelSettingsLogic';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
 import { PlainText } from '../../ui/PlainText';
@@ -26,7 +43,7 @@ import { StepFrame, type Nav } from '../StepFrame';
 
 const t = fr.setup.models;
 /** Categories shown, without model names: « Pro » holds both premium presets (Anthropic or OpenAI). */
-const CARDS = ['economique', 'premium', 'local', 'custom'] as const;
+const CARDS = ['openrouter', 'economique', 'premium', 'local', 'custom'] as const;
 type Card = (typeof CARDS)[number];
 type Pro = 'premium' | 'premium_openai';
 /** « Personnalisé » offers OpenRouter first: one key, every model. */
@@ -100,6 +117,9 @@ export function Models({
   const [provider, setProvider] = useState<KeyedProvider>('openrouter');
   const [model, setModel] = useState('');
   const [modelInvalid, setModelInvalid] = useState(false);
+  const [custom, setCustom] = useState<CustomModel[]>([]);
+  const [openRouter, setOpenRouter] = useState<OpenRouterModel[] | null>(null);
+  const hasOpenRouterKey = keys.openrouter === true;
 
   const reloadKeys = useCallback(() => {
     invoke<Record<string, boolean>>('provider_keys_status')
@@ -147,6 +167,9 @@ export function Models({
         }
       })
       .catch(() => undefined);
+    invoke<unknown>('settings_get', { key: 'models.custom' })
+      .then((v) => setCustom(readCustomModels(v)))
+      .catch(() => undefined);
     const offBrain = listen<BrainStatus>('brain-status', (e) => {
       if (e.payload.kind !== 'ready') return;
       // A new brain runs no download.
@@ -168,6 +191,14 @@ export function Models({
     };
   }, [loadCatalog, reloadKeys, reloadFiles]);
 
+  // OpenRouter's public list, once its key is saved in « Personnalisé ».
+  useEffect(() => {
+    if (!customOpen || !hasOpenRouterKey || openRouter !== null) return;
+    invoke<unknown>('models_openrouter_catalog')
+      .then((v) => setOpenRouter(parseOpenRouterModels(v)))
+      .catch(() => setOpenRouter([]));
+  }, [customOpen, hasOpenRouterKey, openRouter]);
+
   const save = async (id: PresetId | 'custom', next: RolesConfig) => {
     try {
       await invoke('setup_set', { key: 'models.roles', value: next });
@@ -188,16 +219,30 @@ export function Models({
     if (!next) return setFailed(true);
     void save(id, next);
   };
+  const pickOpenRouter = async (role: CloudRole, m: OpenRouterModel) => {
+    const entry = customFromOpenRouter(m);
+    const list = withCustomModel(custom, entry);
+    try {
+      await invoke('setup_set', { key: 'models.custom', value: list });
+      setCustom(list);
+    } catch {
+      return setFailed(true);
+    }
+    const base = roles ?? { general: null, complex: null, vision: null };
+    void save('custom', { ...base, [role]: { provider: 'openrouter', model: m.id } });
+  };
   const useCustom = () => {
     const next = customRoles(provider, model, roles?.vision ?? null);
     setModelInvalid(next === null);
     if (next) void save('custom', next);
   };
 
-  const needed =
+  const neededAll =
     preset === 'custom' ? (roles ? providersOf(roles) : []) : catalog && preset ? requiredProviders(catalog, preset) : [];
+  // « Personnalisé » shows the OpenRouter key itself.
+  const needed = customOpen ? neededAll.filter((p) => p !== 'openrouter') : neededAll;
+  const missingKeys = neededAll.some((p) => keys[p] !== true);
   const selected: Card | null = customOpen ? 'custom' : preset === 'premium_openai' ? 'premium' : preset;
-  const missingKeys = needed.some((p) => keys[p] !== true);
   const rows = preset ? rowsOf(lib, pack, preset, voiceSkipped) : [];
   const ticked = (r: Row) => r.required || !unticked.has(r.id);
   const toFetch = rows.filter((r) => !r.verified && ticked(r));
@@ -249,7 +294,7 @@ export function Models({
           id,
           title: t.presets[id].title,
           hint: t.presets[id].hint,
-          badge: id === 'economique' ? t.recommended : undefined,
+          badge: id === 'openrouter' ? t.recommended : undefined,
           extra:
             id === 'premium' && selected === 'premium' ? (
               <span className="segmented" role="group" aria-label={t.vendor} onClick={(e) => e.stopPropagation()}>
@@ -276,6 +321,32 @@ export function Models({
           <h2 id="setup-custom" className="setup-subtitle">
             {t.presets.custom.title}
           </h2>
+          <p className="ui-hint">{t.custom.openrouterKey}</p>
+          <KeyInput field={{ kind: 'builtin', provider: 'openrouter' }} present={hasOpenRouterKey} removable={false} onSaved={reloadKeys} />
+          {hasOpenRouterKey && (
+            <>
+              <h3 className="setup-subtitle">{t.custom.pickTitle}</h3>
+              {CLOUD_ROLES.map((role) => {
+                const chosen = roles?.[role];
+                const name = chosen ? (custom.find((c) => c.provider === chosen.provider && c.model === chosen.model)?.label ?? chosen.model) : null;
+                return (
+                  <div key={role} className="role-row">
+                    <span className="role-label">{fr.prefs.roles[role]}</span>
+                    <div className="role-body">
+                      {name && <p className="ui-hint">{fmt(t.custom.picked, { model: displayText(name, 100) })}</p>}
+                      <OpenRouterPicker
+                        role={role}
+                        models={openRouter ?? []}
+                        label={fmt(fr.prefs.openrouter.pickerLabel, { role: fr.prefs.roles[role] })}
+                        onPick={(m) => void pickOpenRouter(role, m)}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </>
+          )}
+          <h3 className="setup-subtitle">{t.custom.otherService}</h3>
           <div className="setup-custom">
             <label className="field">
               {t.custom.provider}
