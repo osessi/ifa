@@ -109,10 +109,19 @@ export const answers: Record<string, unknown> = {
   models_catalog: {
     entries: [],
     presets: {
+      openrouter: { general: { provider: 'openrouter', model: 'or-a' }, complex: { provider: 'openrouter', model: 'or-b' }, vision: { provider: 'openrouter', model: 'or-b' } },
       economique: { general: { provider: 'deepseek', model: 'ds-a' }, complex: { provider: 'deepseek', model: 'ds-b' }, vision: null },
       premium: { general: { provider: 'anthropic', model: 'an-a' }, complex: { provider: 'anthropic', model: 'an-a' }, vision: null },
       local: { general: null, complex: null, vision: null },
     },
+  },
+  models_openrouter_catalog: {
+    models: [
+      { id: 'deepseek/deepseek-v4.1-flash-1017', label: 'DeepSeek: DeepSeek V4.1 Flash 1017', vision: true, priceInPerM: 0.3, priceOutPerM: 1.2 },
+      { id: 'anthropic/claude-haiku-5.5', label: 'Anthropic: Claude Haiku 5.5', vision: true, priceInPerM: 0.1, priceOutPerM: 0.5 },
+      { id: 'vendor/text-only-model-with-a-very-long-identifier-that-must-wrap-inside-its-card', label: LONG, vision: false, priceInPerM: 0.05, priceOutPerM: 0.2 },
+      { id: 'openrouter/auto', label: 'Auto Router', vision: true, priceInPerM: null, priceOutPerM: null },
+    ],
   },
   provider_keys_status: {},
   custom_provider_keys_status: {},
@@ -161,9 +170,12 @@ export const answers: Record<string, unknown> = {
   memory_audit_list: { rows: [{ id: 1, ts: now, actor: 'legba', action: 'tool.decision', tool: 'open', trigger: 'voice', outcome: 'approved', risk: 'external' }], next: null },
 };
 
-/** The fake core's answer to `cmd` (settings read as unset: every default shows). */
-export function fakeAnswer(cmd: string, args?: { params?: { kind?: string } }): unknown {
-  if (cmd === 'settings_get') return null;
+/** Settings a gallery page sets (unset otherwise: every default shows). */
+export const settingsValues: Record<string, unknown> = {};
+
+/** The fake core's answer to `cmd`. */
+export function fakeAnswer(cmd: string, args?: { params?: { kind?: string }; key?: string }): unknown {
+  if (cmd === 'settings_get') return settingsValues[args?.key ?? ''] ?? null;
   if (cmd === 'memory_list') return { items: memoryList[args?.params?.kind ?? ''] ?? [], next: null };
   return answers[cmd] ?? null;
 }
