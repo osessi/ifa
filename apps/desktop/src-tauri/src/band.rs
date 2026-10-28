@@ -525,9 +525,18 @@ mod native {
         if class.name() == c"IfaBandPanel" {
             return;
         }
-        // Only tao's own class: another one (KVO's isa swap) would break its teardown.
-        if class.name() != c"TaoWindow" {
-            log::warn!("band window has an unexpected class: band stays a plain window");
+        // Only tao's own class, or the KVO subclass AppKit swaps in once something observes the
+        // window (as it does on macOS 26). KVO adds no instance variable, and removing an
+        // observer later leaves the panel class in place, as it is not a KVO class.
+        let tao = |c: &AnyClass| c.name() == c"TaoWindow";
+        let kvo_of_tao = class.name().to_bytes().starts_with(b"NSKVONotifying_")
+            && class.superclass().is_some_and(tao);
+        if !tao(class) && !kvo_of_tao {
+            log::warn!(
+                "band window has an unexpected class {:?} (superclass {:?}): band stays a plain window",
+                class.name(),
+                class.superclass().map(|s| s.name())
+            );
             return;
         }
         if !same_layout(panel, class) {
