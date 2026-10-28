@@ -238,6 +238,10 @@ export function Models({
       setFailed(true);
       return false;
     }
+    // A pick before the first read answered keeps the stored roles of the other roles.
+    latestRoles.current ??= await invoke<unknown>('settings_get', { key: 'models.roles' })
+      .then(readRoles)
+      .catch(() => null);
     const base = latestRoles.current ?? { general: null, complex: null, vision: null };
     return save('custom', { ...base, [role]: { provider: 'openrouter', model: m.id } });
   };
