@@ -406,9 +406,14 @@ impl BoundedAsr {
         if self.reqs.send(req).is_err() {
             return Err(AsrError::Failed("transcription thread gone".into()));
         }
+        let asked = Instant::now();
         match rx.recv_timeout(budget) {
             Ok(r) => r,
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => Err(AsrError::TimedOut),
+            // Dropped at its deadline by the recogniser thread, just before ours.
+            Err(_) if asked.elapsed() + Duration::from_millis(5) >= budget => {
+                Err(AsrError::TimedOut)
+            }
             Err(_) => Err(AsrError::Failed("recogniser crashed".into())),
         }
     }
@@ -535,7 +540,6 @@ pub fn finish(
     }
     let t = Instant::now();
     let outcome = deps.paste(&text);
-    PASTED.with(|p| p.set(true));
     log::info!(
         "dictation: paste {} after {} ms",
         match &outcome {
@@ -547,6 +551,8 @@ pub fn finish(
         t.elapsed().as_millis()
     );
     deps.band(band_event(pasted_phase(outcome)));
+    // From here a crash leaves the band as it is (« Copier » stays offered).
+    PASTED.with(|p| p.set(true));
     deps.record_stats(
         word_count(&text) as u64,
         pcm.len() as f64 / f64::from(SAMPLE_RATE),
@@ -595,7 +601,6 @@ fn work(deps: Arc<dyn Deps>, asr: BoundedAsr, jobs: Receiver<Job>, last: Last) {
         .unwrap_or_else(|_| {
             if PASTED.with(|p| p.get()) {
                 log::warn!("dictation crashed after its paste");
-                deps.band(band_event(Phase::Cancelled));
             } else {
                 log::warn!("dictation crashed before its paste");
                 deps.band(band_event(Phase::Error("crashed")));

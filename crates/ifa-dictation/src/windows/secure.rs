@@ -92,6 +92,7 @@ impl FocusProbe for WinFocus {
             },
             takes_text: None,
             target,
+            blind: false,
         }
     }
 

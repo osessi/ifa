@@ -55,6 +55,7 @@ fn a_readable_field_keeps_its_own_target() {
         (g.field, g.takes_text, g.target),
         (FieldCheck::NotSecure, Some(true), Some(FIELD))
     );
+    assert!(!g.blind);
 }
 
 #[test]
@@ -63,6 +64,7 @@ fn unreadable_focus_in_chromium_uses_its_window() {
         let g = decide(&facts(read, "com.brave.Browser", true));
         assert_eq!(g.field, FieldCheck::NotSecure);
         assert_eq!(g.takes_text, None);
+        assert!(g.blind, "only ⌘V may run");
         assert_eq!(g.target, Some(WINDOW));
     }
 }

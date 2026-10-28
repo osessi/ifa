@@ -102,6 +102,16 @@ pub struct Snapshot {
     pub items: Vec<Vec<(String, Vec<u8>)>>,
 }
 
+impl Snapshot {
+    /// Bytes of every type of every item.
+    pub fn bytes(&self) -> usize {
+        self.items.iter().flatten().map(|(_, d)| d.len()).sum()
+    }
+}
+
+/// Largest snapshot copied to put back after a crash mid-paste.
+const CRASH_COPY_MAX: usize = 1 << 20;
+
 // Counts only: the owner's clipboard never reaches a log.
 impl std::fmt::Debug for Snapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -180,6 +190,9 @@ pub struct FocusGuard {
     pub takes_text: Option<bool>,
     /// `None` when it could not be read.
     pub target: Option<FocusTarget>,
+    /// The focused element was unreadable and `target` is its app and window standing in
+    /// (Chromium, Electron): only ⌘V may run, never typed keys (a web app's one-key shortcuts).
+    pub blind: bool,
 }
 
 /// Reads the focus. Never prompts.
@@ -238,23 +251,30 @@ pub fn paste_text(
         text
     };
     let unchanged = || focus.unchanged(&guard);
+    let type_or_refuse = |keys: &mut dyn KeySender| {
+        if guard.blind {
+            return PasteOutcome::CopiedOnly(CopyReason::UnknownField);
+        }
+        type_text(text, keys, &unchanged)
+    };
     if clip.access() != ClipboardAccess::Allowed {
-        return type_text(text, keys, &unchanged);
+        return type_or_refuse(keys);
     }
     let Some((saved, seen)) = clip.snapshot(opts.snapshot_budget) else {
-        return type_text(text, keys, &unchanged);
+        return type_or_refuse(keys);
     };
     let ours = match clip.publish_promise(text, seen) {
         Ok(c) => c,
-        Err(PublishError::Moved) => return type_text(text, keys, &unchanged),
+        Err(PublishError::Moved) => return type_or_refuse(keys),
         Err(PublishError::Failed(e)) => {
             // The publish may have emptied the clipboard: put the owner's back.
             clip.restore(saved, None);
             return PasteOutcome::Failed(e);
         }
     };
-    // A crash mid-paste puts the owner's clipboard back (if still ours) before going on.
-    let kept = saved.clone();
+    // A crash mid-paste puts the owner's clipboard back (if still ours) before going on; a large
+    // one is not copied for that (left as the text, the owner's next copy replaces it).
+    let kept = (saved.bytes() <= CRASH_COPY_MAX).then(|| saved.clone());
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         promise_paste(opts, clip, keys, clock, &unchanged, saved, ours)
     }));
@@ -264,7 +284,9 @@ pub fn paste_text(
             outcome
         }
         Err(crash) => {
-            clip.restore(kept, Some(ours));
+            if let Some(kept) = kept {
+                clip.restore(kept, Some(ours));
+            }
             clip.finish();
             std::panic::resume_unwind(crash)
         }

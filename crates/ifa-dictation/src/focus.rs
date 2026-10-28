@@ -19,7 +19,7 @@ pub const CHROMIUM_BROWSERS: [&str; 7] = [
 ];
 
 /// Password managers (several are Electron apps): an unreadable focus there is always refused.
-pub const PASSWORD_MANAGERS: [&str; 10] = [
+pub const PASSWORD_MANAGERS: [&str; 12] = [
     "com.1password.1password",
     "com.agilebits.onepassword7",
     "com.bitwarden.desktop",
@@ -30,6 +30,8 @@ pub const PASSWORD_MANAGERS: [&str; 10] = [
     "me.proton.pass.electron",
     "com.apple.keychainaccess",
     "com.apple.Passwords",
+    "com.nordsec.nordpass",
+    "com.keepersecurity.passwordmanager",
 ];
 
 pub fn is_chromium_browser(bundle: Option<&str>) -> bool {
@@ -94,6 +96,7 @@ pub fn decide(f: &FocusFacts<'_>) -> FocusGuard {
             },
             takes_text,
             target: Some(target),
+            blind: false,
         },
         // Chromium may say « nothing » or fail before its tree is built: the window stands in.
         FocusRead::Nothing | FocusRead::Unreadable if allowed_blind => FocusGuard {
@@ -101,6 +104,7 @@ pub fn decide(f: &FocusFacts<'_>) -> FocusGuard {
             field: FieldCheck::NotSecure,
             takes_text: None,
             target: f.substitute,
+            blind: true,
         },
         FocusRead::Nothing => FocusGuard {
             field: FieldCheck::NotSecure,

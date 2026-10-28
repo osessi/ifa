@@ -13,7 +13,7 @@ use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFBoolean, CFHash, CFRetained, CFString, CFType};
 
 use super::accessibility_trusted;
-use crate::focus::{decide, is_chromium_browser, FocusFacts, FocusRead};
+use crate::focus::{decide, is_chromium_browser, is_password_manager, FocusFacts, FocusRead};
 use crate::paste::{FieldCheck, FocusGuard, FocusProbe, FocusTarget};
 
 #[link(name = "Carbon", kind = "framework")]
@@ -131,9 +131,13 @@ fn system_wide() -> CFRetained<AXUIElement> {
     sys
 }
 
+/// The app `pid`'s element, with the short messaging timeout from its first message on.
 fn app_element(pid: i32) -> CFRetained<AXUIElement> {
-    // SAFETY: a reference to the app `pid`, read only.
-    unsafe { AXUIElement::new_application(pid) }
+    // SAFETY: a reference to the app `pid`.
+    let app = unsafe { AXUIElement::new_application(pid) };
+    // SAFETY: as above.
+    let _ = unsafe { app.set_messaging_timeout(AX_TIMEOUT_S) };
+    app
 }
 
 /// The focused element: system-wide, else the front app's own (Chromium answers that one more
@@ -210,19 +214,29 @@ fn is_electron(pid: i32) -> bool {
         })
 }
 
-/// Apps already asked to build their accessibility tree (pid, Chromium-like), kept small.
-static ASKED: Mutex<Vec<(i32, bool)>> = Mutex::new(Vec::new());
+/// Apps already looked at (pid, bundle id, Chromium-like), kept small: a reused pid with another
+/// bundle id is looked at again.
+static ASKED: Mutex<Vec<(i32, Option<String>, bool)>> = Mutex::new(Vec::new());
 const ASKED_MAX: usize = 64;
 
-/// Whether `pid` is Chromium-like, asking it once to build its accessibility tree:
-/// `AXManualAccessibility` (Electron, current Chromium, no side effect), and only for a known
-/// Chromium browser that does not take it, `AXEnhancedUserInterface` (it can slow window
-/// animations).
+/// Whether the app is Chromium-like (never a password manager), asking it once to build its
+/// accessibility tree: `AXManualAccessibility` (Electron, current Chromium; the tree then stays
+/// built while the app runs), and only for a known Chromium browser that does not take it,
+/// `AXEnhancedUserInterface` (never reset; it can slow window animations).
 fn chromium_like(pid: i32, bundle: Option<&str>) -> bool {
-    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, like)) = asked.iter().find(|(p, _)| *p == pid) {
-        return *like;
+    if is_password_manager(bundle) {
+        return false;
     }
+    let seen = |asked: &Vec<(i32, Option<String>, bool)>| {
+        asked
+            .iter()
+            .find(|(p, b, _)| *p == pid && b.as_deref() == bundle)
+            .map(|e| e.2)
+    };
+    if let Some(like) = seen(&ASKED.lock().unwrap_or_else(|e| e.into_inner())) {
+        return like;
+    }
+    // Looked at without the lock: a slow app never holds up another dictation's check.
     let like = is_chromium_browser(bundle) || is_electron(pid);
     if like {
         let app = app_element(pid);
@@ -234,10 +248,13 @@ fn chromium_like(pid: i32, bundle: Option<&str>) -> bool {
             let _ = set("AXEnhancedUserInterface");
         }
     }
-    if asked.len() >= ASKED_MAX {
-        asked.remove(0);
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if seen(&asked).is_none() {
+        if asked.len() >= ASKED_MAX {
+            asked.remove(0);
+        }
+        asked.push((pid, bundle.map(str::to_owned), like));
     }
-    asked.push((pid, like));
     like
 }
 
@@ -286,6 +303,7 @@ impl FocusProbe for MacFocus {
                 field: FieldCheck::NotSecure,
                 takes_text: None,
                 target: None,
+                blind: false,
             };
         }
         check_focus()
@@ -298,8 +316,12 @@ impl FocusProbe for MacFocus {
         match before.target {
             Some(t) => {
                 let pid = i32::try_from(t.app).ok();
-                matches!(focused(pid), Ok(Some(f)) if f.target == t)
-                    || pid.and_then(substitute) == Some(t)
+                // A blind guard's target is the app and its window, never an element.
+                if before.blind {
+                    pid.and_then(substitute) == Some(t)
+                } else {
+                    matches!(focused(pid), Ok(Some(f)) if f.target == t)
+                }
             }
             // Untrusted: nothing to compare, and nothing can be posted.
             None => !accessibility_trusted(),

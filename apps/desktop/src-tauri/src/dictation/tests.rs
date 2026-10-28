@@ -965,7 +965,8 @@ fn a_crash_in_the_paste_is_said_and_the_next_dictation_works() {
 }
 
 #[test]
-fn a_crash_after_the_paste_ends_the_band_quietly() {
+fn a_crash_after_the_paste_leaves_the_band_as_it_is() {
+    // Pasted: the band ends, never an error.
     let deps = Arc::new(FakeDeps {
         stats_panic: true,
         ..FakeDeps::default()
@@ -977,4 +978,20 @@ fn a_crash_after_the_paste_ends_the_band_quietly() {
     ));
     assert_eq!(deps.calls().pastes, ["Bonjour"]);
     assert!(!phases(&deps).contains(&"error".to_string()));
+    // Refused: « Copier » stays offered.
+    let deps = Arc::new(FakeDeps {
+        stats_panic: true,
+        outcome: PasteOutcome::CopiedOnly(CopyReason::UnknownField),
+        ..FakeDeps::default()
+    });
+    let (mut s, _) = session(&deps, "bonjour");
+    hold_and_release(&mut s);
+    assert!(eventually(
+        || phases(&deps).last().map(String::as_str) == Some("copied")
+    ));
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        deps.calls().bands.last().unwrap()["data"],
+        json!({ "phase": "copied", "reason": "unreadable" })
+    );
 }

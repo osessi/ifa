@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use ifa_dictation::paste::{
     paste_text, Budget, Clipboard, ClipboardAccess, Clock, CopyReason, FieldCheck, FocusGuard,
-    FocusProbe, KeySender, PasteOpts, PasteOutcome, PasteQueue, PublishError, Snapshot,
-    TYPING_CHUNK_GRAPHEMES,
+    FocusProbe, FocusTarget, KeySender, PasteOpts, PasteOutcome, PasteQueue, PublishError,
+    Snapshot, TYPING_CHUNK_GRAPHEMES,
 };
 
 const TEXT: &str = "Bonjour Awa, voilà le devis — à demain 👍";
@@ -242,6 +242,7 @@ const OPEN: FocusGuard = FocusGuard {
     field: FieldCheck::NotSecure,
     takes_text: None,
     target: None,
+    blind: false,
 };
 
 fn run(w: &Shared, text: &str, opts: &PasteOpts, guard: &FocusGuard) -> PasteOutcome {
@@ -646,4 +647,42 @@ fn queue_without_key_access_touches_nothing() {
         PasteOutcome::CopiedOnly(CopyReason::NoAccessibility)
     );
     assert!(log(&w).is_empty());
+}
+
+/// A blind guard (an unreadable Chromium focus, its window standing in) never types: typed keys
+/// outside a field would be a web app's one-key shortcuts. Only ⌘V may run.
+#[test]
+fn a_blind_guard_never_types() {
+    let blind = FocusGuard {
+        target: Some(FocusTarget {
+            app: 42,
+            element: 7,
+        }),
+        blind: true,
+        ..OPEN
+    };
+    for (access, over_budget) in [
+        (ClipboardAccess::WouldAsk, false),
+        (ClipboardAccess::Allowed, true),
+    ] {
+        let w = world();
+        {
+            let mut world = w.lock().unwrap();
+            world.access = access;
+            world.over_budget = over_budget;
+        }
+        assert_eq!(
+            run(&w, TEXT, &opts(), &blind),
+            PasteOutcome::CopiedOnly(CopyReason::UnknownField)
+        );
+        let world = w.lock().unwrap();
+        assert!(world.typed.is_empty() && !world.log.iter().any(|l| l == "type"));
+        assert!(world.chord_at().is_none());
+    }
+    // The clipboard path still pastes.
+    let w = world();
+    assert!(matches!(
+        run(&w, TEXT, &opts(), &blind),
+        PasteOutcome::Pasted { .. }
+    ));
 }
