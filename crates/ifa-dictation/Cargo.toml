@@ -22,7 +22,7 @@ libc = "0.2"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-graphics", "NSEvent", "NSPasteboard", "NSPasteboardItem"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }
 objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "HIServices", "AXError", "AXUIElement"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFString", "CFRunLoop"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFString", "CFRunLoop", "CFNumber"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSData", "NSObject", "NSEnumerator"] }
 # Typing pace.
 fastrand = "2"

@@ -4,12 +4,16 @@
 //! Louis Raillé), through spike S2. Only roles and settable flags are read, never a value. An
 //! unreadable focus counts as a possible password field (`FieldCheck::Unknown`).
 
+use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::sync::Mutex;
+use std::time::Duration;
 
 use objc2_application_services::{AXError, AXUIElement};
-use objc2_core_foundation::{CFHash, CFRetained, CFString, CFType};
+use objc2_core_foundation::{CFBoolean, CFHash, CFRetained, CFString, CFType};
 
 use super::accessibility_trusted;
+use crate::focus::{decide, is_chromium_browser, FocusFacts, FocusRead};
 use crate::paste::{FieldCheck, FocusGuard, FocusProbe, FocusTarget};
 
 #[link(name = "Carbon", kind = "framework")]
@@ -93,13 +97,10 @@ struct Focused {
     target: FocusTarget,
 }
 
-/// The focused element; `Ok(None)` when nothing has the focus, `Err` when it cannot be read.
-fn focused() -> Result<Option<Focused>, AXError> {
-    // SAFETY: system-wide element, read only, with a short messaging timeout.
-    let sys = unsafe { AXUIElement::new_system_wide() };
-    // SAFETY: as above.
-    let _ = unsafe { sys.set_messaging_timeout(AX_TIMEOUT_S) };
-    let raw = match copy_attr(&sys, "AXFocusedUIElement") {
+/// The focused element of `of` (system-wide, or one app); `Ok(None)` when nothing has the
+/// focus, `Err` when it cannot be read.
+fn focused_of(of: &AXUIElement) -> Result<Option<Focused>, AXError> {
+    let raw = match copy_attr(of, "AXFocusedUIElement") {
         Ok(v) => v,
         Err(AXError::NoValue) => return Ok(None),
         Err(e) => return Err(e),
@@ -122,29 +123,41 @@ fn focused() -> Result<Option<Focused>, AXError> {
     }))
 }
 
-/// The full check of the focused element.
-fn check_focus() -> FocusGuard {
-    let unknown = FocusGuard {
-        secure_input: false,
-        field: FieldCheck::Unknown,
-        takes_text: None,
-        target: None,
-    };
-    let f = match focused() {
+fn system_wide() -> CFRetained<AXUIElement> {
+    // SAFETY: system-wide element, read only, with a short messaging timeout (global).
+    let sys = unsafe { AXUIElement::new_system_wide() };
+    // SAFETY: as above.
+    let _ = unsafe { sys.set_messaging_timeout(AX_TIMEOUT_S) };
+    sys
+}
+
+fn app_element(pid: i32) -> CFRetained<AXUIElement> {
+    // SAFETY: a reference to the app `pid`, read only.
+    unsafe { AXUIElement::new_application(pid) }
+}
+
+/// The focused element: system-wide, else the front app's own (Chromium answers that one more
+/// reliably).
+fn focused(front: Option<i32>) -> Result<Option<Focused>, AXError> {
+    match focused_of(&system_wide()) {
+        Err(e) => match front {
+            Some(pid) => focused_of(&app_element(pid)).map_err(|_| e),
+            None => Err(e),
+        },
+        ok => ok,
+    }
+}
+
+/// What the focused element is, from its role and settable flags (never its value).
+fn read_focus(front: Option<i32>) -> FocusRead {
+    let f = match focused(front) {
         Ok(Some(f)) => f,
-        // Nothing focused: nowhere to paste.
-        Ok(None) => {
-            return FocusGuard {
-                field: FieldCheck::NotSecure,
-                takes_text: Some(false),
-                ..unknown
-            }
-        }
-        Err(_) => return unknown,
+        Ok(None) => return FocusRead::Nothing,
+        Err(_) => return FocusRead::Unreadable,
     };
     let (Ok(Some(role)), Ok(subrole)) = (str_attr(&f.el, "AXRole"), str_attr(&f.el, "AXSubrole"))
     else {
-        return unknown;
+        return FocusRead::Unreadable;
     };
     let secure = role == "AXSecureTextField" || subrole.as_deref() == Some("AXSecureTextField");
     let takes_text = if TEXT_ROLES.contains(&role.as_str())
@@ -157,16 +170,102 @@ fn check_focus() -> FocusGuard {
     } else {
         None
     };
-    FocusGuard {
-        secure_input: false,
-        field: if secure {
-            FieldCheck::Secure
-        } else {
-            FieldCheck::NotSecure
-        },
+    FocusRead::Element {
+        secure,
         takes_text,
-        target: Some(f.target),
+        target: f.target,
     }
+}
+
+/// The front app and its focused window: the focus re-check's stand-in where the focused element
+/// cannot be read.
+fn substitute(pid: i32) -> Option<FocusTarget> {
+    let window = copy_attr(&app_element(pid), "AXFocusedWindow").ok()?;
+    Some(FocusTarget {
+        app: pid as u64,
+        element: CFHash(Some(&window)) as u64,
+    })
+}
+
+/// The app in front: pid and bundle id.
+fn front_app() -> Option<(i32, Option<String>)> {
+    let app = ifa_screen::default_windows().frontmost().ok()??;
+    Some((app.pid, app.bundle_id))
+}
+
+/// An Electron app ships the Electron framework inside its bundle.
+fn is_electron(pid: i32) -> bool {
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer and its length go together.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    let Ok(n) = usize::try_from(n) else {
+        return false;
+    };
+    let exe = PathBuf::from(String::from_utf8_lossy(&buf[..n.min(buf.len())]).into_owned());
+    exe.ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+        .is_some_and(|app| {
+            app.join("Contents/Frameworks/Electron Framework.framework")
+                .exists()
+        })
+}
+
+/// Apps already asked to build their accessibility tree (pid, Chromium-like), kept small.
+static ASKED: Mutex<Vec<(i32, bool)>> = Mutex::new(Vec::new());
+const ASKED_MAX: usize = 64;
+
+/// Whether `pid` is Chromium-like, asking it once to build its accessibility tree:
+/// `AXManualAccessibility` (Electron, current Chromium, no side effect), and only for a known
+/// Chromium browser that does not take it, `AXEnhancedUserInterface` (it can slow window
+/// animations).
+fn chromium_like(pid: i32, bundle: Option<&str>) -> bool {
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, like)) = asked.iter().find(|(p, _)| *p == pid) {
+        return *like;
+    }
+    let like = is_chromium_browser(bundle) || is_electron(pid);
+    if like {
+        let app = app_element(pid);
+        let set = |name: &str| {
+            // SAFETY: a boolean attribute on the app element.
+            unsafe { app.set_attribute_value(&CFString::from_str(name), CFBoolean::new(true)) }
+        };
+        if set("AXManualAccessibility") != AXError::Success && is_chromium_browser(bundle) {
+            let _ = set("AXEnhancedUserInterface");
+        }
+    }
+    if asked.len() >= ASKED_MAX {
+        asked.remove(0);
+    }
+    asked.push((pid, like));
+    like
+}
+
+/// Chromium builds its tree a little after the request: the focus is read again this often.
+const RETRIES: u32 = 3;
+const RETRY_EVERY: Duration = Duration::from_millis(50);
+
+/// The full check of the focused element.
+fn check_focus() -> FocusGuard {
+    let front = front_app();
+    let pid = front.as_ref().map(|f| f.0);
+    let bundle = front.as_ref().and_then(|f| f.1.as_deref());
+    let like = pid.is_some_and(|p| chromium_like(p, bundle));
+    let mut read = read_focus(pid);
+    for _ in 0..if like { RETRIES } else { 0 } {
+        if matches!(read, FocusRead::Element { .. }) {
+            break;
+        }
+        std::thread::sleep(RETRY_EVERY);
+        read = read_focus(pid);
+    }
+    decide(&FocusFacts {
+        secure_input: secure_input_enabled(),
+        read,
+        app: bundle,
+        chromium_like: like,
+        substitute: if like { pid.and_then(substitute) } else { None },
+    })
 }
 
 pub(crate) struct MacFocus;
@@ -197,7 +296,11 @@ impl FocusProbe for MacFocus {
             return false;
         }
         match before.target {
-            Some(t) => matches!(focused(), Ok(Some(f)) if f.target == t),
+            Some(t) => {
+                let pid = i32::try_from(t.app).ok();
+                matches!(focused(pid), Ok(Some(f)) if f.target == t)
+                    || pid.and_then(substitute) == Some(t)
+            }
             // Untrusted: nothing to compare, and nothing can be posted.
             None => !accessibility_trusted(),
         }
