@@ -462,7 +462,9 @@ mod native {
             };
             // SAFETY: Tauri's live NSWindow, used on the main thread.
             let ns: &NSWindow = unsafe { &*ptr.cast::<NSWindow>() };
-            make_panel(ns);
+            if let Some(mtm) = MainThreadMarker::new() {
+                make_panel(ns, mtm);
+            }
             ns.setLevel(NSStatusWindowLevel);
             ns.setCollectionBehavior(everywhere(ns.collectionBehavior()));
         });
@@ -480,37 +482,62 @@ mod native {
             | NSWindowCollectionBehavior::IgnoresCycle
     }
 
-    /// A Dock app's plain window is not drawn over another app's full-screen Space, a
-    /// non-activating panel is: the band's window becomes one (an NSPanel subclass that never
-    /// takes the key or main role, as the band is not focusable), as tauri-nspanel does.
-    fn make_panel(ns: &NSWindow) {
+    /// The band's panel class, registered once.
+    pub fn panel_class() -> Option<&'static AnyClass> {
         static PANEL: OnceLock<Option<&'static AnyClass>> = OnceLock::new();
-        let panel = PANEL.get_or_init(|| {
+        *PANEL.get_or_init(|| {
             extern "C" fn no(_: &AnyObject, _: Sel) -> Bool {
                 Bool::NO
             }
             let mut b = ClassBuilder::new(c"IfaBandPanel", class!(NSPanel))?;
+            b.add_ivar::<Bool>(c"focusable");
             // SAFETY: both selectors return BOOL and take no argument.
             unsafe {
                 b.add_method(sel!(canBecomeKeyWindow), no as extern "C" fn(_, _) -> _);
                 b.add_method(sel!(canBecomeMainWindow), no as extern "C" fn(_, _) -> _);
             }
             Some(b.register())
-        });
-        let Some(panel) = panel else {
+        })
+    }
+
+    /// NSPanel adds no instance variable to NSWindow (both 520 bytes on macOS 26): with
+    /// `focusable` added after the same base, both layouts match. Checked before each swap, so a
+    /// future AppKit or tao is never overrun or misread.
+    pub fn same_layout(panel: &AnyClass, window: &AnyClass) -> bool {
+        let offset = |c: &AnyClass| c.instance_variable(c"focusable").map(|i| i.offset());
+        panel.instance_size() == window.instance_size()
+            && offset(panel).is_some()
+            && offset(panel) == offset(window)
+    }
+
+    /// A Dock app's plain window is not drawn over another app's full-screen Space, a
+    /// non-activating panel is: the band's window becomes one (an NSPanel subclass that never
+    /// takes the key or main role, as the band is not focusable), as tauri-nspanel does. It keeps
+    /// tao's `focusable` instance variable at the same place, since tao reads and writes it by
+    /// name (`set_focusable`); the band must still never be made focusable.
+    fn make_panel(ns: &NSWindow, _mtm: MainThreadMarker) {
+        let Some(panel) = panel_class() else {
             log::warn!("band panel class not registered: band stays a plain window");
             return;
         };
         let obj: &AnyObject = ns.as_ref();
-        // NSPanel adds no instance variable to NSWindow (both 520 bytes on macOS 26) and tao's
-        // window class adds one after them: checked, so a future AppKit is never overrun.
-        if panel.instance_size() > obj.class().instance_size() {
-            log::warn!("band panel larger than its window: band stays a plain window");
+        let class = obj.class();
+        if class.name() == c"IfaBandPanel" {
             return;
         }
-        // SAFETY: same instance layout (checked above); main thread; tao only reads its own
-        // `focusable` ivar in methods this class replaces.
+        // Only tao's own class: another one (KVO's isa swap) would break its teardown.
+        if class.name() != c"TaoWindow" {
+            log::warn!("band window has an unexpected class: band stays a plain window");
+            return;
+        }
+        if !same_layout(panel, class) {
+            log::warn!("band panel layout differs from its window: band stays a plain window");
+            return;
+        }
+        // SAFETY: tao's window class with the same instance layout as the panel class (checked
+        // above), on the main thread; `focusable` keeps its value at the same offset.
         unsafe { AnyObject::set_class(obj, panel) };
+        log::info!("band: shown as a panel on every Space");
         ns.setStyleMask(ns.styleMask() | NSWindowStyleMask::NonactivatingPanel);
         // SAFETY: NSPanel setters taking a BOOL, on a panel now.
         unsafe {
@@ -551,7 +578,9 @@ mod native {
     #[cfg(windows)]
     pub fn above_menu_bar(window: &WebviewWindow) {
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_APPWINDOW,
+            WS_EX_TOOLWINDOW,
         };
         let Ok(hwnd) = window.hwnd() else { return };
         // SAFETY: the band's live window handle; only its extended style changes.
@@ -559,6 +588,16 @@ mod native {
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let ex = (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+            // The new style applies now, even if the band is already shown.
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            );
         }
     }
 }
@@ -787,5 +826,24 @@ mod tests {
         assert!(b.contains(B::CanJoinAllSpaces | B::FullScreenAuxiliary | B::Stationary));
         assert!(b.contains(B::IgnoresCycle | B::Managed));
         assert!(!b.intersects(B::MoveToActiveSpace | B::FullScreenPrimary));
+    }
+
+    /// A class built like tao's `TaoWindow` (NSWindow + a `focusable` BOOL) has the panel's layout.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn band_panel_has_tao_windows_layout() {
+        use objc2::runtime::{AnyClass, Bool, ClassBuilder};
+        let panel = native::panel_class().expect("panel class");
+        let mut b = ClassBuilder::new(c"IfaTestTaoWindow", AnyClass::get(c"NSWindow").unwrap())
+            .expect("test class");
+        b.add_ivar::<Bool>(c"focusable");
+        let tao_like = b.register();
+        assert!(native::same_layout(panel, tao_like));
+        // A plain window lacks `focusable`: never swapped onto.
+        assert!(!native::same_layout(
+            panel,
+            AnyClass::get(c"NSWindow").unwrap()
+        ));
+        assert!(std::ptr::eq(native::panel_class().unwrap(), panel));
     }
 }
