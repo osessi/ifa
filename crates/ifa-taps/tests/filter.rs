@@ -91,7 +91,27 @@ fn low_confidence_pattern_dropped() {
     let default = KnockFilter::new(TapParams::default().sensitivity);
     assert!(!default.accept_group(&t, &db, 0.14));
     assert!(default.accept_group(&t[..2], &db[..2], 0.87));
-    // The highest sensitivity asks for every soft knock; the lowest wants clear ones.
-    assert!(KnockFilter::new(1.0).accept_group(&t, &db, 0.14));
-    assert!(!KnockFilter::new(0.0).accept_group(&t, &db, 0.45));
+    // The highest sensitivity takes soft knocks, never noise; the lowest wants clear ones.
+    assert!(KnockFilter::new(1.0).accept_group(&t, &db, 0.26));
+    assert!(!KnockFilter::new(1.0).accept_group(&t, &db, 0.14));
+    assert!(!KnockFilter::new(0.0).accept_group(&t, &db, 0.6));
+    assert!(KnockFilter::new(0.0).accept_group(&t, &db, 0.66));
+}
+
+/// Owner log, 2026-10-27: typing and desk noise fired at 0.25-0.37 (each opened a window that
+/// heard nothing); real knocks were 0.6-0.8.
+#[test]
+fn desk_noise_never_fires_at_the_default() {
+    let t = [0.0, 300.0, 600.0];
+    let db = [-30.0, -30.0, -30.0];
+    let default = KnockFilter::new(TapParams::default().sensitivity);
+    for noise in [0.25, 0.29, 0.31, 0.32, 0.37] {
+        assert!(!default.accept_group(&t, &db, noise), "{noise}");
+    }
+    for knock in [0.6, 0.64, 0.79, 0.8] {
+        assert!(default.accept_group(&t, &db, knock), "{knock}");
+    }
+    // Out-of-range sensitivities are clamped to 0..1.
+    assert_eq!(KnockFilter::new(-3.0), KnockFilter::new(0.0));
+    assert_eq!(KnockFilter::new(7.0), KnockFilter::new(1.0));
 }

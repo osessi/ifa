@@ -31,11 +31,11 @@ pub struct KnockFilter {
 }
 
 impl KnockFilter {
-    /// The confidence needed at `sensitivity` (0..1): 0.5 at 0, 0.25 at the default 0.5, none at
-    /// 1 (the owner asked for every soft knock).
+    /// The confidence needed at `sensitivity` (0..1): 0.65 at 0, 0.45 at the default 0.5, 0.25
+    /// at 1. Owner log: typing and desk noise fired patterns at 0.25-0.37, real knocks at 0.6-0.8.
     pub fn new(sensitivity: f32) -> Self {
         KnockFilter {
-            min_confidence: 0.5 * (1.0 - sensitivity.clamp(0.0, 1.0)),
+            min_confidence: 0.65 - 0.4 * sensitivity.clamp(0.0, 1.0),
         }
     }
 
