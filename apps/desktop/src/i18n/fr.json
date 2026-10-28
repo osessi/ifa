@@ -2007,13 +2007,15 @@
       "focusChanged": "La fenêtre a changé : rien n’a été collé",
       "notTypable": "Texte sur plusieurs lignes : à copier",
       "noRead": "L’app n’a pas pris le texte",
+      "unreadable": "Champ illisible pour Ifa : texte à copier",
       "accessibility": "Autorisation Accessibilité manquante : rien n’a été collé",
       "failed": "Le texte n’a pas pu être collé",
       "mic": "Micro indisponible pour la dictée",
       "micPermission": "Autorisez le micro dans Réglages › Autorisations",
       "asr": "La dictée n’a pas été comprise",
       "asrModel": "Modèle de transcription absent : téléchargez-le dans Réglages › Transcription",
-      "asrTimeout": "Transcription trop longue, annulée"
+      "asrTimeout": "Transcription trop longue, annulée",
+      "crashed": "La dictée a échoué : rien n’a été collé"
     },
     "drop": {
       "title": "Donnez-le à Ifa",

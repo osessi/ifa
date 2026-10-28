@@ -29,6 +29,8 @@ struct World {
     /// The owner copies something this long after the chord.
     user_copy_after: Option<Duration>,
     chord_fails: bool,
+    /// The chord crashes (a bug mid-paste).
+    chord_panics: bool,
     typed: String,
     /// Each `type_text` call, in order.
     chunks: Vec<String>,
@@ -56,6 +58,7 @@ fn world() -> Shared {
         eager_reader: false,
         user_copy_after: None,
         chord_fails: false,
+        chord_panics: false,
         typed: String::new(),
         chunks: Vec::new(),
         copy_before_publish: false,
@@ -190,6 +193,10 @@ impl KeySender for FakeKeys {
         let mut w = self.0.lock().unwrap();
         let ms = w.ms();
         w.log.push(format!("chord@{ms}"));
+        if w.chord_panics {
+            drop(w);
+            panic!("chord bug");
+        }
         if w.chord_fails {
             return Err("refused".into());
         }
@@ -609,4 +616,34 @@ fn debug_never_shows_contents() {
     let shown = format!("{:?}", owner_clipboard());
     assert!(!shown.contains("Koffi") && !shown.contains("rtf") && !shown.contains("80"));
     assert!(shown.contains('2'), "counts are shown: {shown}");
+}
+
+#[test]
+fn a_crash_mid_paste_puts_the_clipboard_back() {
+    let w = world();
+    w.lock().unwrap().chord_panics = true;
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(&w, TEXT, &opts(), &OPEN)
+    }));
+    assert!(crashed.is_err());
+    let world = w.lock().unwrap();
+    assert_eq!(world.clipboard, owner_clipboard());
+    assert_eq!(world.log.last().map(String::as_str), Some("finish"));
+}
+
+#[test]
+fn queue_without_key_access_touches_nothing() {
+    let w = world();
+    let queue = PasteQueue::new(
+        Box::new(FakeClip(w.clone())),
+        Box::new(FakeKeys(w.clone())),
+        Box::new(FakeFocus(w.clone(), OPEN)),
+        Box::new(FakeClock(w.clone())),
+    )
+    .with_can_post(|| false);
+    assert_eq!(
+        queue.paste(TEXT, opts()),
+        PasteOutcome::CopiedOnly(CopyReason::NoAccessibility)
+    );
+    assert!(log(&w).is_empty());
 }

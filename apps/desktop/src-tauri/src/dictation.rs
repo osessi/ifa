@@ -160,10 +160,10 @@ pub enum Phase {
     Transcribing,
     Pasted,
     /// Not pasted, kept for « Copier »: why (`secure`, `noField`, `focusChanged`, `notTypable`,
-    /// `noRead`, `accessibility`, `failed`).
+    /// `noRead`, `accessibility`, `unreadable`, `failed`).
     Copied(&'static str),
     Cancelled,
-    /// `mic`, `micPermission`, `asr`, `asrModel` (no model installed), `asrTimeout`.
+    /// `mic`, `micPermission`, `asr`, `asrModel` (no model installed), `asrTimeout`, `crashed`.
     Error(&'static str),
 }
 
@@ -191,7 +191,8 @@ pub fn band_event(phase: Phase) -> Value {
 pub fn copy_reason(r: CopyReason) -> &'static str {
     match r {
         CopyReason::SecureInput | CopyReason::SecureField => "secure",
-        CopyReason::NoFocusedField | CopyReason::UnknownField => "noField",
+        CopyReason::NoFocusedField => "noField",
+        CopyReason::UnknownField => "unreadable",
         CopyReason::FocusChanged => "focusChanged",
         CopyReason::NotTypable => "notTypable",
         CopyReason::NoRead => "noRead",
@@ -319,24 +320,35 @@ pub fn asr_budget(base: Duration, samples: usize) -> Duration {
 }
 
 type AsrReply = Sender<Result<Zeroizing<String>, AsrError>>;
-/// Audio, language, chosen model, where the words go.
-type AsrRequest = (Zeroizing<Vec<f32>>, String, Option<String>, AsrReply);
+/// Audio, language, chosen model, where the words go, and when its caller gives up.
+type AsrRequest = (
+    Zeroizing<Vec<f32>>,
+    String,
+    Option<String>,
+    AsrReply,
+    Instant,
+);
 
 /// The recogniser on a thread of its own, so a stalled or crashed one never blocks dictation:
-/// past [`asr_budget`] the dictation is dropped (and said on the band). A late result is thrown
-/// away; the next dictation queues behind it.
+/// past [`asr_budget`] the dictation is dropped (and said on the band) and its late result thrown
+/// away. A request already past its deadline is never transcribed (its audio is wiped), and while
+/// a call runs past its own deadline the next dictations fail at once instead of queueing.
 pub struct BoundedAsr {
     reqs: Sender<AsrRequest>,
     base: Duration,
+    /// Deadline of the call in progress (written by the recogniser thread only).
+    running: Arc<Mutex<Option<Instant>>>,
 }
 
 impl BoundedAsr {
     pub fn spawn(mut asr: Box<dyn Recognizer>, base: Duration) -> Self {
         let (reqs, rx) = unbounded::<AsrRequest>();
+        let running: Arc<Mutex<Option<Instant>>> = Arc::default();
+        let busy = running.clone();
         let spawned = std::thread::Builder::new()
             .name("ifa-dictation-asr".into())
             .spawn(move || loop {
-                let (pcm, lang, model, reply) = match rx.recv_timeout(IDLE_UNLOAD) {
+                let (pcm, lang, model, reply, deadline) = match rx.recv_timeout(IDLE_UNLOAD) {
                     Ok(req) => req,
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                         asr.unload_if_idle(IDLE_UNLOAD);
@@ -344,16 +356,26 @@ impl BoundedAsr {
                     }
                     Err(_) => return,
                 };
+                if Instant::now() >= deadline {
+                    // Its caller gave up: dropped (and wiped) untranscribed.
+                    continue;
+                }
+                *busy.lock().unwrap_or_else(|e| e.into_inner()) = Some(deadline);
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     asr.text(&pcm, &lang, model.as_deref())
                 }))
                 .unwrap_or_else(|_| Err(AsrError::Failed("recogniser crashed".into())));
+                *busy.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 let _ = reply.send(r.map(Zeroizing::new));
             });
         if let Err(e) = spawned {
             log::warn!("dictation transcription thread not started: {e}");
         }
-        Self { reqs, base }
+        Self {
+            reqs,
+            base,
+            running,
+        }
     }
 
     /// The words of `pcm`, or why not, within [`asr_budget`].
@@ -363,17 +385,28 @@ impl BoundedAsr {
         lang: &str,
         model: Option<&str>,
     ) -> Result<Zeroizing<String>, AsrError> {
+        let stuck = self
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|d| Instant::now() >= d);
+        if stuck {
+            log::warn!("dictation not queued: an earlier transcription is still running late");
+            return Err(AsrError::TimedOut);
+        }
+        let budget = asr_budget(self.base, pcm.len());
         let (tx, rx) = crossbeam_channel::bounded(1);
         let req = (
             Zeroizing::new(pcm.to_vec()),
             lang.to_owned(),
             model.map(str::to_owned),
             tx,
+            Instant::now() + budget,
         );
         if self.reqs.send(req).is_err() {
             return Err(AsrError::Failed("transcription thread gone".into()));
         }
-        match rx.recv_timeout(asr_budget(self.base, pcm.len())) {
+        match rx.recv_timeout(budget) {
             Ok(r) => r,
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => Err(AsrError::TimedOut),
             Err(_) => Err(AsrError::Failed("recogniser crashed".into())),
@@ -502,6 +535,7 @@ pub fn finish(
     }
     let t = Instant::now();
     let outcome = deps.paste(&text);
+    PASTED.with(|p| p.set(true));
     log::info!(
         "dictation: paste {} after {} ms",
         match &outcome {
@@ -523,6 +557,11 @@ pub fn finish(
         pasted: text,
         at: Instant::now(),
     })
+}
+
+thread_local! {
+    /// The paste of the dictation in progress returned (read after a crash on the worker thread).
+    static PASTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Work for the transcription thread (one dictation at a time, in order).
@@ -547,13 +586,20 @@ fn work(deps: Arc<dyn Deps>, asr: BoundedAsr, jobs: Receiver<Job>, last: Last) {
                 continue;
             }
         };
-        // A crash past the recogniser (rules, paste) is said, and the next dictation still runs.
+        // A crash past the recogniser (rules, paste, stats) is said when nothing was pasted, and
+        // the next dictation still runs.
+        PASTED.with(|p| p.set(false));
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             finish(deps.as_ref(), &asr, &job.cfg, &pcm, job.app.as_deref())
         }))
         .unwrap_or_else(|_| {
-            log::warn!("dictation crashed after transcription");
-            deps.band(band_event(Phase::Error("asr")));
+            if PASTED.with(|p| p.get()) {
+                log::warn!("dictation crashed after its paste");
+                deps.band(band_event(Phase::Cancelled));
+            } else {
+                log::warn!("dictation crashed before its paste");
+                deps.band(band_event(Phase::Error("crashed")));
+            }
             None
         });
         if let Some(text) = done {
@@ -1225,16 +1271,17 @@ mod app_deps {
         }
 
         fn fallback(&mut self, pcm: &[f32], lang: Lang) -> Result<Vec<TimedWord>, AsrError> {
-            let failed = |e: VoiceError| AsrError::Failed(e.to_string());
+            let failed = asr_error;
             let pack = self.paths.parakeet().iter().all(|p| p.is_file());
             if pick_asr(None, &|_| false, pack) == AsrPick::Pack {
-                log::info!("dictation: transcribed by Parakeet (pack)");
                 let paths = &self.paths;
-                return self
+                let words = self
                     .parakeet
                     .get_or_insert_with(|| Parakeet::new(paths, threads()))
                     .transcribe_timed(pcm, lang)
-                    .map_err(failed);
+                    .map_err(failed)?;
+                log::info!("dictation: transcribed by Parakeet (pack)");
+                return Ok(words);
             }
             if self.whisper.is_none() {
                 let size = *verified_whispers(&self.paths)
@@ -1243,12 +1290,22 @@ mod app_deps {
                     .ok_or(AsrError::NoModel)?;
                 self.whisper = Some(Stt::new(&self.paths, size, threads()));
             }
-            log::info!("dictation: transcribed by whisper");
-            self.whisper
+            let words = self
+                .whisper
                 .as_mut()
                 .expect("set above")
                 .transcribe_timed(pcm, lang)
-                .map_err(failed)
+                .map_err(failed)?;
+            log::info!("dictation: transcribed by whisper");
+            Ok(words)
+        }
+    }
+
+    /// A missing or refused model file is « no model » (the band says where to download one).
+    fn asr_error(e: VoiceError) -> AsrError {
+        match e {
+            VoiceError::ModelMissing(_) | VoiceError::InvalidModel(_) => AsrError::NoModel,
+            e => AsrError::Failed(e.to_string()),
         }
     }
 
@@ -1274,14 +1331,16 @@ mod app_deps {
                 log::info!("dictation model {chosen} not installed here, default model used");
             }
             if let AsrPick::Library(id) = pick {
-                log::info!("dictation: transcribed by {id}");
                 if self.library.as_ref().is_none_or(|(have, _)| have != id) {
                     let m = ifa_voice::stt_model(id).expect("picked from the catalog");
                     self.library = Some((id.to_owned(), timed_transcriber(m, &paths, threads())));
                 }
                 let (_, asr) = self.library.as_mut().expect("set above");
                 match asr.transcribe_timed(pcm, lang) {
-                    Ok(w) => words = Some(w),
+                    Ok(w) => {
+                        log::info!("dictation: transcribed by {id}");
+                        words = Some(w);
+                    }
                     Err(e) => {
                         log::warn!("dictation model {id} unusable, default model used: {e}");
                         self.library = None;

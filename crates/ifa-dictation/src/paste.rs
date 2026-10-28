@@ -253,9 +253,22 @@ pub fn paste_text(
             return PasteOutcome::Failed(e);
         }
     };
-    let outcome = promise_paste(opts, clip, keys, clock, &unchanged, saved, ours);
-    clip.finish();
-    outcome
+    // A crash mid-paste puts the owner's clipboard back (if still ours) before going on.
+    let kept = saved.clone();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        promise_paste(opts, clip, keys, clock, &unchanged, saved, ours)
+    }));
+    match outcome {
+        Ok(outcome) => {
+            clip.finish();
+            outcome
+        }
+        Err(crash) => {
+            clip.restore(kept, Some(ours));
+            clip.finish();
+            std::panic::resume_unwind(crash)
+        }
+    }
 }
 
 fn type_text(text: &str, keys: &mut dyn KeySender, unchanged: &dyn Fn() -> bool) -> PasteOutcome {
@@ -357,15 +370,13 @@ impl PasteQueue {
     pub fn system() -> Self {
         #[cfg(target_os = "macos")]
         {
-            Self {
-                can_post: crate::macos::accessibility_trusted,
-                ..Self::new(
-                    Box::new(crate::macos::paste::MacClipboard::default()),
-                    Box::new(crate::macos::paste::MacKeys),
-                    Box::new(crate::macos::secure::MacFocus),
-                    Box::new(crate::macos::paste::SystemClock),
-                )
-            }
+            Self::new(
+                Box::new(crate::macos::paste::MacClipboard::default()),
+                Box::new(crate::macos::paste::MacKeys),
+                Box::new(crate::macos::secure::MacFocus),
+                Box::new(crate::macos::paste::SystemClock),
+            )
+            .with_can_post(crate::macos::accessibility_trusted)
         }
         #[cfg(windows)]
         {
@@ -385,6 +396,12 @@ impl PasteQueue {
                 Box::new(unsupported::SystemClock),
             )
         }
+    }
+
+    /// Whether keys may be sent, asked before each paste (none sent and nothing touched when not).
+    pub fn with_can_post(mut self, can_post: fn() -> bool) -> Self {
+        self.can_post = can_post;
+        self
     }
 
     /// Puts `text` on the clipboard as a plain copy (the owner's « Copier »), after any paste in

@@ -29,6 +29,10 @@ struct FakeDeps {
     live_frames: Mutex<Vec<Vec<f32>>>,
     /// The live sink while « recording ».
     live_sink: Mutex<Option<Sender<Vec<f32>>>>,
+    /// The paste crashes (before anything is pasted).
+    paste_panics: Mutex<bool>,
+    /// The stats write crashes (after the paste).
+    stats_panic: bool,
 }
 
 /// A live recogniser that hears one word per frame.
@@ -53,6 +57,8 @@ impl Default for FakeDeps {
             polish: None,
             live_frames: Mutex::default(),
             live_sink: Mutex::default(),
+            paste_panics: Mutex::new(false),
+            stats_panic: false,
         }
     }
 }
@@ -96,6 +102,9 @@ impl Deps for FakeDeps {
         self.app.lock().unwrap().clone()
     }
     fn paste(&self, text: &str) -> PasteOutcome {
+        if *self.paste_panics.lock().unwrap() {
+            panic!("paste bug");
+        }
         self.calls().pastes.push(text.into());
         self.outcome.clone()
     }
@@ -111,6 +120,7 @@ impl Deps for FakeDeps {
         self.polish.clone()
     }
     fn record_stats(&self, words: u64, seconds: f64, app: Option<&str>) {
+        assert!(!self.stats_panic, "stats bug");
         self.calls()
             .stats
             .push((words, seconds, app.map(str::to_owned)));
@@ -888,4 +898,83 @@ fn transcription_budget_grows_with_the_audio() {
         asr_budget(ASR_BASE, SAMPLE_RATE as usize * 60),
         ASR_BASE + Duration::from_secs(60)
     );
+}
+
+/// Says « mot1 », « mot2 »… by call; the first call stalls.
+struct Numbered {
+    calls: Arc<Mutex<usize>>,
+    stall: Duration,
+}
+
+impl Recognizer for Numbered {
+    fn text(&mut self, _: &[f32], _: &str, _: Option<&str>) -> Result<String, AsrError> {
+        let n = {
+            let mut c = self.calls.lock().unwrap();
+            *c += 1;
+            *c
+        };
+        if n == 1 {
+            std::thread::sleep(self.stall);
+        }
+        Ok(format!("mot{n}"))
+    }
+}
+
+#[test]
+fn late_result_is_discarded_and_the_next_dictation_gets_its_own_text() {
+    let calls = Arc::new(Mutex::new(0));
+    let a = BoundedAsr::spawn(
+        Box::new(Numbered {
+            calls: calls.clone(),
+            stall: Duration::from_millis(600),
+        }),
+        Duration::from_millis(50),
+    );
+    // 0.05 s of audio: a budget of 0.1 s.
+    let pcm = vec![0.1; SAMPLE_RATE as usize / 20];
+    assert_eq!(a.text(&pcm, "fr", None).unwrap_err(), AsrError::TimedOut);
+    // The first call still runs late: the next one fails at once, never queued.
+    let t = Instant::now();
+    assert_eq!(a.text(&pcm, "fr", None).unwrap_err(), AsrError::TimedOut);
+    assert!(t.elapsed() < Duration::from_millis(50));
+    assert!(eventually(|| a
+        .text(&pcm, "fr", None)
+        .is_ok_and(|w| *w == "mot2")));
+    // Only live requests reached the recogniser.
+    assert_eq!(*calls.lock().unwrap(), 2);
+}
+
+#[test]
+fn a_crash_in_the_paste_is_said_and_the_next_dictation_works() {
+    let deps = Arc::new(FakeDeps {
+        paste_panics: Mutex::new(true),
+        ..FakeDeps::default()
+    });
+    let (mut s, _) = session(&deps, "bonjour");
+    hold_and_release(&mut s);
+    assert!(eventually(
+        || phases(&deps).last().map(String::as_str) == Some("error")
+    ));
+    assert_eq!(
+        deps.calls().bands.last().unwrap()["data"],
+        json!({ "phase": "error", "reason": "crashed" })
+    );
+    *deps.paste_panics.lock().unwrap() = false;
+    hold_and_release(&mut s);
+    assert!(eventually(|| deps.calls().pastes == ["Bonjour"]));
+}
+
+#[test]
+fn a_crash_after_the_paste_ends_the_band_quietly() {
+    let deps = Arc::new(FakeDeps {
+        stats_panic: true,
+        ..FakeDeps::default()
+    });
+    let (mut s, _) = session(&deps, "bonjour");
+    hold_and_release(&mut s);
+    assert!(eventually(
+        || phases(&deps).last().map(String::as_str) == Some("end")
+    ));
+    assert_eq!(deps.calls().pastes, ["Bonjour"]);
+    assert!(!phases(&deps).contains(&"error".to_string()));
 }

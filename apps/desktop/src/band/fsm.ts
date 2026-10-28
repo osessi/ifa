@@ -30,7 +30,7 @@ export type NoticeKey = (typeof NOTICE_KEYS)[number];
 export const DICTATION_PHASES = ['listening', 'transcribing', 'copied', 'error'] as const;
 export type DictationPhase = (typeof DICTATION_PHASES)[number];
 /** Why a dictation was not pasted (« Copier » offered) or failed. */
-export const DICTATION_REASONS = ['secure', 'noField', 'focusChanged', 'notTypable', 'noRead', 'accessibility', 'failed', 'mic', 'micPermission', 'asr', 'asrModel', 'asrTimeout'] as const;
+export const DICTATION_REASONS = ['secure', 'noField', 'focusChanged', 'notTypable', 'noRead', 'accessibility', 'unreadable', 'failed', 'mic', 'micPermission', 'asr', 'asrModel', 'asrTimeout', 'crashed'] as const;
 export type DictationReason = (typeof DICTATION_REASONS)[number];
 
 export interface BandData {
