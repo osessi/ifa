@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import fr from '../i18n/fr.json';
 import { fmt, formatBytes } from '../i18n/format';
+import { formatPricePerM } from '../agent/modelSettingsLogic';
 
 const t = fr.setup;
 // Text as Testing Library matches it: whitespace collapsed (U+202F before « : » included).
@@ -257,6 +258,47 @@ describe('setup assistant — welcome, name, look, states, models', () => {
     expect(setCalls('models.custom')).toEqual([]);
     expect(setCalls('models.roles')[0]!.args?.value).toEqual({ general: null, complex: null, vision: { provider: 'openrouter', model: 'v/eyes' } });
     await waitFor(() => expect(setCalls('models.preset').map((c) => c.args?.value)).toEqual(['custom']));
+  });
+
+  it('custom_pick_shows_the_active_model_as_the_value', async () => {
+    answers.provider_keys_status = { openrouter: true };
+    answers.models_openrouter_catalog = {
+      models: [
+        { id: 'v/text', label: 'Vendor Text', vision: false, priceInPerM: 0.1, priceOutPerM: 0.4 },
+        { id: 'v/eyes', label: 'Vendor Eyes', vision: true, priceInPerM: 0.2, priceOutPerM: 0.8 },
+      ],
+    };
+    await openAt('models');
+    fireEvent.click(await screen.findByRole('radio', { name: new RegExp(t.models.presets.custom.title) }));
+    const box = await screen.findByRole('combobox', { name: fmt(fr.prefs.openrouter.pickerLabel, { role: fr.prefs.roles.general }) });
+    const picker = box.closest('.or-picker') as HTMLElement;
+    const value = () => picker.querySelector('.or-value')!;
+    expect(value().textContent).toBe(fr.prefs.roles.none);
+    fireEvent.focus(box);
+    fireEvent.mouseDown(within(await screen.findByRole('listbox')).getByText('Vendor Text'));
+    // Saved: the entry, then the role.
+    await waitFor(() => expect(setCalls('models.roles')).toHaveLength(1));
+    expect(calls.filter((c) => c.cmd === 'setup_add_openrouter_model').map((c) => (c.args?.entry as { model: string }).model)).toEqual(['v/text']);
+    expect(setCalls('models.roles')[0]!.args?.value).toEqual({ general: { provider: 'openrouter', model: 'v/text' }, complex: null, vision: null });
+    // The field's value is the active model (name, id, price, badges), confirmed « Enregistré ».
+    expect((await within(picker).findByRole('status')).textContent).toContain(fr.prefs.saved);
+    expect(value().textContent).toContain('Vendor Text');
+    expect(value().textContent).toContain('v/text');
+    expect(value().textContent).toContain(fr.prefs.openrouter.tools);
+    expect(value().textContent).toContain(fmt(fr.prefs.openrouter.price, { price: formatPricePerM(0.1, 0.4)! }));
+    expect(screen.queryByText(/Modèle choisi/)).toBeNull();
+    // The list checks the active model.
+    fireEvent.focus(box);
+    const options = within(await screen.findByRole('listbox')).getAllByRole('option');
+    expect(options.map((o) => o.getAttribute('aria-selected'))).toEqual(['true', 'false']);
+    expect(options[0]!.querySelector('.or-check')).not.toBeNull();
+    expect(options[1]!.querySelector('.or-check')).toBeNull();
+    // Searching only filters: the input holds the words, the value stays, nothing is saved.
+    fireEvent.change(box, { target: { value: 'eyes' } });
+    expect((box as HTMLInputElement).value).toBe('eyes');
+    expect(within(screen.getByRole('listbox')).getAllByRole('option').map((o) => o.textContent)).toEqual([expect.stringContaining('Vendor Eyes')]);
+    expect(value().textContent).toContain('Vendor Text');
+    expect(setCalls('models.roles')).toHaveLength(1);
   });
 
   it('custom_picks_keep_other_models_and_follow_each_other', async () => {

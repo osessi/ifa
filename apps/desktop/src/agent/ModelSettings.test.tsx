@@ -82,6 +82,10 @@ describe('Réglages › Modèles', () => {
     expect(sets('models.roles')[0]).toMatchObject({ vision: { provider: 'openrouter', model: 'v/eyes' } });
     // Its price shows, not « prix inconnu ».
     await screen.findByText(fmt(fr.prefs.roles.price, { price: '0,20 $ / 0,80 $' }).replace(/\s+/g, ' '), { normalizer: (s) => s.replace(/\s+/g, ' ') });
+    // The list checks the active model; the select above stays the only value shown.
+    fireEvent.focus(vision);
+    await waitFor(() => expect(within(screen.getByRole('listbox')).getByRole('option').getAttribute('aria-selected')).toBe('true'));
+    expect(document.querySelector('.or-value')).toBeNull();
   });
 
   it('« Passer par OpenRouter » uses the listed entry, with its images flag and prices', async () => {

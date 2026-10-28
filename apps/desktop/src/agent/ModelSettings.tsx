@@ -418,6 +418,9 @@ function RoleRow({
           <OpenRouterPicker
             role={role}
             models={openRouter}
+            // The select above shows the value and the save toast confirms: the list only checks it.
+            value={listed ?? null}
+            showValue={false}
             failed={openRouterFailed}
             onRetry={onRetry}
             label={fmt(fr.prefs.openrouter.pickerLabel, { role: fr.prefs.roles[role] })}

@@ -304,17 +304,56 @@
 }
 
 .or-option {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  padding: 6px var(--space-2);
+  padding: 6px calc(var(--space-2) + 20px) 6px var(--space-2);
   border-radius: var(--radius-s);
   cursor: default;
 }
 
-.or-option[aria-selected='true'] {
+.or-option[data-active] {
   background: var(--fill-strong);
+}
+
+/* The role's active model: checked in the list. */
+.or-check {
+  position: absolute;
+  top: 8px;
+  right: var(--space-2);
+  display: inline-flex;
+  color: var(--accent);
+}
+
+/* The field's value: the active model, shown like a selected option above the search. */
+.or-value {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: 4px;
+  padding: 6px var(--space-2);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--glass-field);
+}
+
+.or-value-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.or-saved {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--size-footnote);
+  color: var(--accent);
 }
 
 .or-meta {

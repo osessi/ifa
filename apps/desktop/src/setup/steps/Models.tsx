@@ -162,7 +162,8 @@ export function Models({
     invoke<unknown>('settings_get', { key: 'models.roles' })
       .then((v) => {
         const r = readRoles(v);
-        setRoles(r);
+        // A pick saved before this read answered stays shown.
+        setRoles((cur) => cur ?? r);
         latestRoles.current ??= r;
         const general = r.general;
         if (general && (CUSTOM_PROVIDERS as readonly string[]).includes(general.provider)) {
@@ -212,8 +213,10 @@ export function Models({
       setFailed(false);
       setKeysLater(false);
       onPreset(id);
+      return true;
     } catch {
       setFailed(true);
+      return false;
     }
   };
   const choose = (card: Card, variant: Pro = pro) => {
@@ -225,16 +228,18 @@ export function Models({
     void save(id, next);
   };
   // The core adds this one entry to `models.custom`, keeping the owner's other models.
-  const pickOpenRouter = async (role: CloudRole, m: OpenRouterModel) => {
+  /** `true` once the model and the role are saved. */
+  const pickOpenRouter = async (role: CloudRole, m: OpenRouterModel): Promise<boolean> => {
     const entry = customFromOpenRouter(m);
     try {
       await invoke('setup_add_openrouter_model', { entry });
       setCustom((list) => [...list.filter((c) => !(c.provider === entry.provider && c.model === entry.model)), entry]);
     } catch {
-      return setFailed(true);
+      setFailed(true);
+      return false;
     }
     const base = latestRoles.current ?? { general: null, complex: null, vision: null };
-    await save('custom', { ...base, [role]: { provider: 'openrouter', model: m.id } });
+    return save('custom', { ...base, [role]: { provider: 'openrouter', model: m.id } });
   };
   const useCustom = () => {
     const next = customRoles(provider, model, roles?.vision ?? null);
@@ -333,20 +338,32 @@ export function Models({
               <h3 className="setup-subtitle">{t.custom.pickTitle}</h3>
               {CLOUD_ROLES.map((role) => {
                 const chosen = roles?.[role];
-                const name = chosen ? (custom.find((c) => c.provider === chosen.provider && c.model === chosen.model)?.label ?? chosen.model) : null;
+                const entry = chosen && custom.find((c) => c.provider === chosen.provider && c.model === chosen.model);
+                // The active model as the field's value: OpenRouter's listing, else its saved entry.
+                const value: OpenRouterModel | null = chosen
+                  ? ((chosen.provider === 'openrouter' ? openRouter?.find((m) => m.id === chosen.model) : undefined) ?? {
+                      id: chosen.model,
+                      label: entry?.label ?? chosen.model,
+                      vision: entry?.vision ?? false,
+                      priceInPerM: entry?.priceInPerM ?? null,
+                      priceOutPerM: entry?.priceOutPerM ?? null,
+                    })
+                  : null;
                 return (
                   <div key={role} className="role-row">
                     <span className="role-label">{fr.prefs.roles[role]}</span>
                     <div className="role-body">
-                      {name && <p className="ui-hint">{fmt(t.custom.picked, { model: displayText(name, 100) })}</p>}
                       <OpenRouterPicker
                         role={role}
                         models={openRouter ?? []}
+                        value={value}
                         failed={openRouterFailed}
                         onRetry={() => setOpenRouterFailed(false)}
                         label={fmt(fr.prefs.openrouter.pickerLabel, { role: fr.prefs.roles[role] })}
                         onPick={(m) => {
-                          picks.current = picks.current.then(() => pickOpenRouter(role, m));
+                          const done = picks.current.then(() => pickOpenRouter(role, m));
+                          picks.current = done.then(() => undefined);
+                          return done;
                         }}
                       />
                     </div>

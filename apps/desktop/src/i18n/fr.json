@@ -1704,7 +1704,6 @@
         "noVision": "Pour voir l’écran, choisissez aussi un modèle d’images dans Réglages › Modèles.",
         "openrouterKey": "Collez votre clé OpenRouter : une seule clé donne accès à tous les modèles.",
         "pickTitle": "Un modèle par rôle",
-        "picked": "Modèle choisi : {model}",
         "otherService": "Un autre service"
       }
     },
