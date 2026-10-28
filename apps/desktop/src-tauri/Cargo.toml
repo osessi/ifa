@@ -73,6 +73,10 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The band is a tool window, kept on every virtual desktop (`WS_EX_TOOLWINDOW`).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 tempfile = "3"
 # Simulated screen for the screen session tests (no OS call, no prompt).

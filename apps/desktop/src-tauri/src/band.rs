@@ -397,7 +397,8 @@ pub fn play(app: &AppHandle, kind: Chime) {
     }
 }
 
-/// Puts the band above the menu bar (its middle is where the band hangs) on macOS.
+/// Puts the band above the menu bar (its middle is where the band hangs) on macOS, as a panel
+/// shown over full-screen apps and on every Space; on Windows, on every virtual desktop.
 pub fn install(app: &AppHandle) {
     if let Some(band) = app.get_webview_window(BAND_LABEL) {
         native::above_menu_bar(&band);
@@ -407,8 +408,12 @@ pub fn install(app: &AppHandle) {
 #[cfg(target_os = "macos")]
 mod native {
     use super::{notch_from, Area, ScreenGeom};
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSScreen, NSStatusWindowLevel, NSWindow};
+    use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
+    use objc2::{class, msg_send, sel, MainThreadMarker};
+    use objc2_app_kit::{
+        NSScreen, NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+    };
+    use std::sync::OnceLock;
     use std::time::Duration;
     use tauri::WebviewWindow;
 
@@ -457,8 +462,61 @@ mod native {
             };
             // SAFETY: Tauri's live NSWindow, used on the main thread.
             let ns: &NSWindow = unsafe { &*ptr.cast::<NSWindow>() };
+            make_panel(ns);
             ns.setLevel(NSStatusWindowLevel);
+            ns.setCollectionBehavior(everywhere(ns.collectionBehavior()));
         });
+    }
+
+    /// On every Space, over a full-screen app, never moved by Exposé or cycled with ⌘`.
+    pub fn everywhere(mut b: NSWindowCollectionBehavior) -> NSWindowCollectionBehavior {
+        b.remove(
+            NSWindowCollectionBehavior::MoveToActiveSpace
+                | NSWindowCollectionBehavior::FullScreenPrimary,
+        );
+        b | NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle
+    }
+
+    /// A Dock app's plain window is not drawn over another app's full-screen Space, a
+    /// non-activating panel is: the band's window becomes one (an NSPanel subclass that never
+    /// takes the key or main role, as the band is not focusable), as tauri-nspanel does.
+    fn make_panel(ns: &NSWindow) {
+        static PANEL: OnceLock<Option<&'static AnyClass>> = OnceLock::new();
+        let panel = PANEL.get_or_init(|| {
+            extern "C" fn no(_: &AnyObject, _: Sel) -> Bool {
+                Bool::NO
+            }
+            let mut b = ClassBuilder::new(c"IfaBandPanel", class!(NSPanel))?;
+            // SAFETY: both selectors return BOOL and take no argument.
+            unsafe {
+                b.add_method(sel!(canBecomeKeyWindow), no as extern "C" fn(_, _) -> _);
+                b.add_method(sel!(canBecomeMainWindow), no as extern "C" fn(_, _) -> _);
+            }
+            Some(b.register())
+        });
+        let Some(panel) = panel else {
+            log::warn!("band panel class not registered: band stays a plain window");
+            return;
+        };
+        let obj: &AnyObject = ns.as_ref();
+        // NSPanel adds no instance variable to NSWindow (both 520 bytes on macOS 26) and tao's
+        // window class adds one after them: checked, so a future AppKit is never overrun.
+        if panel.instance_size() > obj.class().instance_size() {
+            log::warn!("band panel larger than its window: band stays a plain window");
+            return;
+        }
+        // SAFETY: same instance layout (checked above); main thread; tao only reads its own
+        // `focusable` ivar in methods this class replaces.
+        unsafe { AnyObject::set_class(obj, panel) };
+        ns.setStyleMask(ns.styleMask() | NSWindowStyleMask::NonactivatingPanel);
+        // SAFETY: NSPanel setters taking a BOOL, on a panel now.
+        unsafe {
+            let _: () = msg_send![ns, setHidesOnDeactivate: false];
+            let _: () = msg_send![ns, setBecomesKeyOnlyIfNeeded: true];
+        }
     }
 }
 
@@ -485,7 +543,24 @@ mod native {
         })
     }
 
+    #[cfg(not(windows))]
     pub fn above_menu_bar(_window: &WebviewWindow) {}
+
+    /// Windows keeps a tool window on every virtual desktop (and out of the taskbar and Alt+Tab);
+    /// the band is already topmost, so it stays over a full-screen app too.
+    #[cfg(windows)]
+    pub fn above_menu_bar(window: &WebviewWindow) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+        };
+        let Ok(hwnd) = window.hwnd() else { return };
+        // SAFETY: the band's live window handle; only its extended style changes.
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let ex = (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -702,5 +777,15 @@ mod tests {
         assert!(band.get("windowEffects").is_none());
         // On every Space and over full-screen apps, like the orb (fd9e90b).
         assert!(window::EVERYWHERE_LABELS.contains(&BAND_LABEL));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn band_is_on_every_space_and_over_full_screen_apps() {
+        use objc2_app_kit::NSWindowCollectionBehavior as B;
+        let b = native::everywhere(B::MoveToActiveSpace | B::FullScreenPrimary | B::Managed);
+        assert!(b.contains(B::CanJoinAllSpaces | B::FullScreenAuxiliary | B::Stationary));
+        assert!(b.contains(B::IgnoresCycle | B::Managed));
+        assert!(!b.intersects(B::MoveToActiveSpace | B::FullScreenPrimary));
     }
 }
