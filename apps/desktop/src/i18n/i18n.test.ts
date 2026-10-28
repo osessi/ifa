@@ -172,7 +172,7 @@ const DYNAMIC: Record<string, '*' | string[]> = {
   'zone.editor.colors': '*',
   'band.status': '*',
   'band.notice': '*',
-  'band.dictation': ['secure', 'noField', 'focusChanged', 'notTypable', 'noRead', 'failed', 'mic', 'micPermission', 'asr'],
+  'band.dictation': ['secure', 'noField', 'focusChanged', 'notTypable', 'noRead', 'accessibility', 'failed', 'mic', 'micPermission', 'asr', 'asrModel', 'asrTimeout'],
   'settings.about.updates.failed': '*',
   providers: '*',
   risk: '*',

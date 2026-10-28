@@ -83,6 +83,8 @@ pub enum CopyReason {
     NotTypable,
     /// Nothing read the text before `max_wait`; the clipboard was restored.
     NoRead,
+    /// macOS: Accessibility is not granted, so no key can be sent (never a prompt).
+    NoAccessibility,
 }
 
 /// Whether the clipboard may be read without a system alert (macOS 15.4+ pasteboard privacy).
@@ -328,6 +330,8 @@ struct Backends {
 /// owning the clipboard and the key sender.
 pub struct PasteQueue {
     inner: Mutex<Backends>,
+    /// Keys may be sent (macOS: Accessibility granted, read without a prompt).
+    can_post: fn() -> bool,
 }
 
 impl PasteQueue {
@@ -344,6 +348,7 @@ impl PasteQueue {
                 focus,
                 clock,
             }),
+            can_post: || true,
         }
     }
 
@@ -352,12 +357,15 @@ impl PasteQueue {
     pub fn system() -> Self {
         #[cfg(target_os = "macos")]
         {
-            Self::new(
-                Box::new(crate::macos::paste::MacClipboard::default()),
-                Box::new(crate::macos::paste::MacKeys),
-                Box::new(crate::macos::secure::MacFocus),
-                Box::new(crate::macos::paste::SystemClock),
-            )
+            Self {
+                can_post: crate::macos::accessibility_trusted,
+                ..Self::new(
+                    Box::new(crate::macos::paste::MacClipboard::default()),
+                    Box::new(crate::macos::paste::MacKeys),
+                    Box::new(crate::macos::secure::MacFocus),
+                    Box::new(crate::macos::paste::SystemClock),
+                )
+            }
         }
         #[cfg(windows)]
         {
@@ -400,6 +408,9 @@ impl PasteQueue {
 
     /// Blocks until the paste (and its restore) is done.
     pub fn paste(&self, text: &str, opts: PasteOpts) -> PasteOutcome {
+        if !(self.can_post)() {
+            return PasteOutcome::CopiedOnly(CopyReason::NoAccessibility);
+        }
         let mut b = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Backends {
             clip,

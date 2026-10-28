@@ -126,7 +126,7 @@ struct FakeAsr {
 }
 
 impl Recognizer for FakeAsr {
-    fn text(&mut self, _: &[f32], _: &str, _: Option<&str>) -> Result<String, String> {
+    fn text(&mut self, _: &[f32], _: &str, _: Option<&str>) -> Result<String, AsrError> {
         *self.calls.lock().unwrap() += 1;
         Ok(self.text.clone())
     }
@@ -141,6 +141,10 @@ fn asr(text: &str) -> (FakeAsr, Arc<Mutex<usize>>) {
         },
         calls,
     )
+}
+
+fn bounded(r: impl Recognizer + 'static) -> BoundedAsr {
+    BoundedAsr::spawn(Box::new(r), ASR_BASE)
 }
 
 fn session(deps: &Arc<FakeDeps>, text: &str) -> (Session, Arc<Mutex<usize>>) {
@@ -292,11 +296,11 @@ fn polished_cfg() -> DictationConfig {
 #[test]
 fn polish_timeout_falls_back() {
     let deps = FakeDeps::default();
-    let (mut asr, _) = asr("euh bonjour Awa");
+    let (asr, _) = asr("euh bonjour Awa");
     let pcm = vec![0.1; SAMPLE_RATE as usize];
     let text = finish(
         &deps,
-        &mut asr,
+        &bounded(asr),
         &polished_cfg(),
         &pcm,
         Some("com.apple.TextEdit"),
@@ -315,11 +319,11 @@ fn polish_in_time_is_pasted() {
         polish: Some("Bonjour Awa,".into()),
         ..FakeDeps::default()
     };
-    let (mut asr, _) = asr("euh bonjour Awa");
+    let (asr, _) = asr("euh bonjour Awa");
     let pcm = vec![0.1; SAMPLE_RATE as usize];
     finish(
         &deps,
-        &mut asr,
+        &bounded(asr),
         &polished_cfg(),
         &pcm,
         Some("com.apple.TextEdit"),
@@ -332,23 +336,23 @@ fn as_is_never_calls_brain() {
     let pcm = vec![0.1; SAMPLE_RATE as usize];
     // Default settings: clean-up off, even for the « soigné » style.
     let deps = FakeDeps::default();
-    let (mut a, _) = asr("euh bonjour");
+    let (a, _) = asr("euh bonjour");
     let cfg = DictationConfig {
         polish: false,
         ..polished_cfg()
     };
-    finish(&deps, &mut a, &cfg, &pcm, None);
+    finish(&deps, &bounded(a), &cfg, &pcm, None);
     assert_eq!(deps.calls().polished, 0);
     // Verbatim app: nothing cleaned, nothing sent.
     let deps = FakeDeps::default();
-    let (mut a, _) = asr("euh bonjour");
+    let (a, _) = asr("euh bonjour");
     let mut cfg = polished_cfg();
     cfg.rules.app_styles = vec![AppStyle {
         app: "com.openai.chat".into(),
         style: Style::Verbatim,
     }];
     *deps.app.lock().unwrap() = Some("com.openai.chat".into());
-    finish(&deps, &mut a, &cfg, &pcm, Some("com.openai.chat"));
+    finish(&deps, &bounded(a), &cfg, &pcm, Some("com.openai.chat"));
     assert_eq!(deps.calls().polished, 0);
     assert_eq!(deps.calls().pastes, ["euh bonjour"]);
 }
@@ -356,7 +360,7 @@ fn as_is_never_calls_brain() {
 #[test]
 fn terminal_never_polished_into_multiline_enter() {
     let deps = FakeDeps::default();
-    let (mut a, _) = asr("ma signature");
+    let (a, _) = asr("ma signature");
     let mut cfg = polished_cfg();
     cfg.rules.snippets = vec![Snippet {
         cue: "ma signature".into(),
@@ -364,7 +368,13 @@ fn terminal_never_polished_into_multiline_enter() {
     }];
     let pcm = vec![0.1; SAMPLE_RATE as usize];
     *deps.app.lock().unwrap() = Some("com.googlecode.iterm2".into());
-    finish(&deps, &mut a, &cfg, &pcm, Some("com.googlecode.iterm2"));
+    finish(
+        &deps,
+        &bounded(a),
+        &cfg,
+        &pcm,
+        Some("com.googlecode.iterm2"),
+    );
     assert_eq!(deps.calls().polished, 0);
     let pasted = deps.calls().pastes.clone();
     assert_eq!(pasted, ["Bonne journée, Awa"]);
@@ -508,12 +518,12 @@ fn natural_style_and_modes_go_to_the_brain_when_allowed() {
         polish: Some("Bonjour Awa.".into()),
         ..FakeDeps::default()
     };
-    let (mut a, _) = asr("euh bonjour Awa");
+    let (a, _) = asr("euh bonjour Awa");
     let cfg = DictationConfig {
         polish: true,
         ..DictationConfig::default()
     };
-    finish(&deps, &mut a, &cfg, &pcm, Some("com.apple.TextEdit"));
+    finish(&deps, &bounded(a), &cfg, &pcm, Some("com.apple.TextEdit"));
     assert_eq!(deps.calls().pastes, ["Bonjour Awa."]);
     assert_eq!(
         deps.calls().polish_params,
@@ -524,12 +534,12 @@ fn natural_style_and_modes_go_to_the_brain_when_allowed() {
     );
     // A translation carries its target; a prompt does not.
     let deps = FakeDeps::default();
-    let (mut a, _) = asr("bonjour");
+    let (a, _) = asr("bonjour");
     let cfg = DictationConfig::from_setting(&json!({
         "polish": true, "mode": "translate", "targetLang": "pt-BR",
         "rules": { "defaultStyle": "polished" }
     }));
-    finish(&deps, &mut a, &cfg, &pcm, None);
+    finish(&deps, &bounded(a), &cfg, &pcm, None);
     let p = deps.calls().polish_params[0].clone();
     assert_eq!(
         (
@@ -540,11 +550,11 @@ fn natural_style_and_modes_go_to_the_brain_when_allowed() {
         (json!("translate"), json!("pt-BR"), json!("polished"))
     );
     let deps = FakeDeps::default();
-    let (mut a, _) = asr("bonjour");
+    let (a, _) = asr("bonjour");
     let cfg = DictationConfig::from_setting(
         &json!({ "polish": true, "mode": "prompt", "targetLang": "de" }),
     );
-    finish(&deps, &mut a, &cfg, &pcm, None);
+    finish(&deps, &bounded(a), &cfg, &pcm, None);
     let p = deps.calls().polish_params[0].clone();
     assert_eq!(p["mode"], "prompt");
     assert!(p.get("targetLang").is_none());
@@ -575,7 +585,7 @@ fn chosen_model_falls_back_to_the_pack_then_whisper() {
     };
     struct Seen(Arc<Mutex<Option<String>>>);
     impl Recognizer for Seen {
-        fn text(&mut self, _: &[f32], _: &str, model: Option<&str>) -> Result<String, String> {
+        fn text(&mut self, _: &[f32], _: &str, model: Option<&str>) -> Result<String, AsrError> {
             *self.0.lock().unwrap() = model.map(str::to_owned);
             Ok("bonjour".into())
         }
@@ -583,7 +593,7 @@ fn chosen_model_falls_back_to_the_pack_then_whisper() {
     let seen = Arc::new(Mutex::new(None));
     finish(
         &FakeDeps::default(),
-        &mut Seen(seen.clone()),
+        &bounded(Seen(seen.clone())),
         &cfg,
         &[0.1; SAMPLE_RATE as usize],
         None,
@@ -697,8 +707,8 @@ fn app_switched_during_transcription_is_never_multiline_in_a_terminal() {
     // Released in Notes, Terminal in front once transcribed.
     let deps = FakeDeps::default();
     *deps.app.lock().unwrap() = Some("com.apple.Terminal".into());
-    let (mut a, _) = asr("ma signature");
-    let last = finish(&deps, &mut a, &cfg, &pcm, Some("com.apple.Notes")).unwrap();
+    let (a, _) = asr("ma signature");
+    let last = finish(&deps, &bounded(a), &cfg, &pcm, Some("com.apple.Notes")).unwrap();
     assert_eq!(deps.calls().pastes, ["Bonne journée, Awa"]);
     assert_eq!(*last.pasted, "Bonne journée, Awa");
     assert_eq!(
@@ -707,8 +717,8 @@ fn app_switched_during_transcription_is_never_multiline_in_a_terminal() {
     );
     // Same app: shaped once, as released.
     let deps = FakeDeps::default();
-    let (mut a, _) = asr("ma signature");
-    finish(&deps, &mut a, &cfg, &pcm, Some("com.apple.TextEdit"));
+    let (a, _) = asr("ma signature");
+    finish(&deps, &bounded(a), &cfg, &pcm, Some("com.apple.TextEdit"));
     assert_eq!(deps.calls().pastes, ["Bonne journée,\nAwa"]);
 }
 
@@ -776,4 +786,106 @@ fn last_text_expires() {
     assert_eq!(deps.calls().repaste, [true, false]);
     s.repaste_last();
     assert_eq!(deps.calls().pastes.len(), 1, "nothing left to re-paste");
+}
+
+/// A recogniser that waits, crashes once, or has no model, by call.
+struct Rough {
+    wait: Duration,
+    panics: usize,
+    result: Result<String, AsrError>,
+    calls: usize,
+}
+
+impl Recognizer for Rough {
+    fn text(&mut self, _: &[f32], _: &str, _: Option<&str>) -> Result<String, AsrError> {
+        self.calls += 1;
+        if self.calls <= self.panics {
+            panic!("recogniser bug");
+        }
+        std::thread::sleep(self.wait);
+        self.result.clone()
+    }
+}
+
+fn rough(wait_ms: u64, panics: usize, result: Result<String, AsrError>) -> Rough {
+    Rough {
+        wait: Duration::from_millis(wait_ms),
+        panics,
+        result,
+        calls: 0,
+    }
+}
+
+fn last_band(deps: &FakeDeps) -> Value {
+    deps.calls().bands.last().cloned().unwrap()
+}
+
+#[test]
+fn stalled_transcription_is_dropped_and_said() {
+    let deps = FakeDeps::default();
+    let a = BoundedAsr::spawn(
+        Box::new(rough(2000, 0, Ok("bonjour".into()))),
+        Duration::from_millis(50),
+    );
+    // 0.4 s of audio: a budget of 0.45 s, the recogniser takes 2 s.
+    let pcm = vec![0.1; SAMPLE_RATE as usize * 4 / 10];
+    let started = Instant::now();
+    assert!(finish(&deps, &a, &DictationConfig::default(), &pcm, None).is_none());
+    assert!(started.elapsed() < Duration::from_millis(1500));
+    assert_eq!(
+        last_band(&deps)["data"],
+        json!({ "phase": "error", "reason": "asrTimeout" })
+    );
+    assert!(deps.calls().pastes.is_empty());
+}
+
+#[test]
+fn crashed_recogniser_is_said_and_the_next_dictation_works() {
+    let deps = FakeDeps::default();
+    let a = bounded(rough(0, 1, Ok("bonjour".into())));
+    let pcm = vec![0.1; SAMPLE_RATE as usize];
+    let cfg = DictationConfig::default();
+    assert!(finish(&deps, &a, &cfg, &pcm, None).is_none());
+    assert_eq!(
+        last_band(&deps)["data"],
+        json!({ "phase": "error", "reason": "asr" })
+    );
+    assert!(finish(&deps, &a, &cfg, &pcm, None).is_some());
+    assert_eq!(deps.calls().pastes, ["Bonjour"]);
+}
+
+#[test]
+fn no_model_says_where_to_download_one() {
+    let deps = FakeDeps::default();
+    let a = bounded(rough(0, 0, Err(AsrError::NoModel)));
+    let pcm = vec![0.1; SAMPLE_RATE as usize];
+    assert!(finish(&deps, &a, &DictationConfig::default(), &pcm, None).is_none());
+    assert_eq!(
+        last_band(&deps)["data"],
+        json!({ "phase": "error", "reason": "asrModel" })
+    );
+}
+
+#[test]
+fn missing_accessibility_is_said_on_the_band() {
+    let deps = FakeDeps {
+        outcome: PasteOutcome::CopiedOnly(CopyReason::NoAccessibility),
+        ..FakeDeps::default()
+    };
+    let a = bounded(rough(0, 0, Ok("bonjour".into())));
+    let pcm = vec![0.1; SAMPLE_RATE as usize];
+    finish(&deps, &a, &DictationConfig::default(), &pcm, None);
+    assert_eq!(
+        last_band(&deps)["data"],
+        json!({ "phase": "copied", "reason": "accessibility" })
+    );
+}
+
+#[test]
+fn transcription_budget_grows_with_the_audio() {
+    assert_eq!(asr_budget(ASR_BASE, 0), ASR_BASE);
+    assert_eq!(
+        asr_budget(ASR_BASE, SAMPLE_RATE as usize * 60),
+        ASR_BASE + Duration::from_secs(60)
+    );
 }
