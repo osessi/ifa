@@ -15,6 +15,14 @@
 
 </div>
 
+<img src="docs/assets/orb-states.gif" alt="Ifa's orb in its states, animated: sleeping, listening, thinking, consulting its memory, acting, waiting for confirmation, speaking" width="100%">
+
+| Memory | Settings |
+|---|---|
+| <img src="docs/assets/memory-graph.png" alt="The memory graph: people, projects, places and moments around you"> | <img src="docs/assets/settings.png" alt="Ifa's settings, General tab"> |
+
+The interface is in French for now.
+
 Ifa lives on your computer as an animated orb. You call it by name, speak or type to it, and it **acts**: it opens your files and apps, uses your real browser, reads your messages, reminds you of things and remembers what you did. Everything that can run on your machine runs on your machine.
 
 Its name, its voice and its look come from **Fa**, the divination system of the Fon people of Benin. Legba guards every action, Aido-Hwedo holds your memory. This is not a skin: it is the soul of the project.
@@ -36,15 +44,6 @@ Many projects do one part of this: act on the computer, drive the browser, remem
 - **Your models, your choice.** Works 100 % locally with small models (llama.cpp), or with the online provider you pick (Anthropic, OpenAI, OpenRouter and others) using your own key. Each source can be kept local only.
 - **Extensible.** Modules (Bô) add tools, including any MCP server, with their permissions checked by Legba.
 
-## Screenshots
-
-| Memory | Settings |
-|---|---|
-| <img src="docs/assets/memory-graph.png" alt="The memory graph: people, projects, places and moments around you"> | <img src="docs/assets/settings.png" alt="Ifa's settings, General tab"> |
-
-<img src="docs/assets/orb-states.png" alt="Ifa's orb in its states: sleeping, listening, thinking, consulting its memory, acting, waiting for confirmation, speaking" width="100%">
-
-The interface is in French for now.
 
 ## Status
 

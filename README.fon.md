@@ -10,6 +10,8 @@
 
 <img src="docs/assets/demo.gif" alt="Ifa" width="100%">
 
+<img src="docs/assets/orb-states.gif" alt="Ifa" width="100%">
+
 </div>
 
 Ifa nɔ nɔ ɔdinatɛ́ɛ towe jí ɖò ɖiɖe orb animé ɖé tɔn mɛ. A ylɔ nyikɔ tɔn, ɖɔ xó n'i alǒ wlan nǔ sɛ́dó è, bɔ é nɔ wà nǔ. É nɔ hun wema towe lɛ, bo nɔ zán nǔ e a nɔ kpɔ́n lɛ é, bo nɔ xà wɛn towe lɛ, bo nɔ flín we nǔ e a ɖó na wà é lobo nɔ flín nǔ e a wà lɛ é.

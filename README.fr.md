@@ -15,6 +15,12 @@
 
 </div>
 
+<img src="docs/assets/orb-states.gif" alt="L'orbe d'Ifa dans ses états, animé : au repos, à l'écoute, réfléchit, consulte sa mémoire, agit, attend votre confirmation, parle" width="100%">
+
+| Mémoire | Réglages |
+|---|---|
+| <img src="docs/assets/memory-graph.png" alt="Le graphe de la mémoire : personnes, projets, lieux et moments autour de vous"> | <img src="docs/assets/settings.png" alt="Les réglages d'Ifa, onglet Général"> |
+
 Ifa vit sur votre ordinateur sous la forme d'un orbe animé. Vous l'appelez par son nom, vous lui parlez ou vous lui écrivez, et il **agit** : il ouvre vos fichiers et vos applications, utilise votre vrai navigateur, lit vos messages, vous rappelle ce qu'il faut faire et se souvient de ce que vous avez fait. Tout ce qui peut tourner sur votre machine tourne sur votre machine.
 
 Son nom, sa voix et son apparence viennent du **Fa**, le système de divination du peuple fon du Bénin. Legba garde chaque action, Aido-Hwedo porte votre mémoire. Ce n'est pas un habillage : c'est l'âme du projet.
@@ -36,13 +42,6 @@ Beaucoup de projets font une partie de tout cela : agir sur l'ordinateur, pilote
 - **Vos modèles, votre choix.** Il fonctionne 100 % en local avec de petits modèles (llama.cpp), ou avec le fournisseur en ligne de votre choix (Anthropic, OpenAI, OpenRouter et d'autres) avec votre propre clé. Chaque source peut rester strictement locale.
 - **Extensible.** Les modules (Bô) ajoutent des outils, y compris n'importe quel serveur MCP, avec des permissions contrôlées par Legba.
 
-## Captures d'écran
-
-| Mémoire | Réglages |
-|---|---|
-| <img src="docs/assets/memory-graph.png" alt="Le graphe de la mémoire : personnes, projets, lieux et moments autour de vous"> | <img src="docs/assets/settings.png" alt="Les réglages d'Ifa, onglet Général"> |
-
-<img src="docs/assets/orb-states.png" alt="L'orbe d'Ifa dans ses états : au repos, à l'écoute, réfléchit, consulte sa mémoire, agit, attend votre confirmation, parle" width="100%">
 
 ## État du projet
 
