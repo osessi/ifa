@@ -1,5 +1,5 @@
-# TypeScript checks on Linux, Rust checks on macOS (Ifa's first platform).
-# Windows and the Rust licence check run in crates-windows.yml.
+# TypeScript and Rust checks on macOS, Ifa's first platform (some brain tests rely on macOS behaviour).
+# Windows runs in crates-windows.yml (manual until Windows support lands).
 # Actions are pinned to full commit SHAs (tag in the comment); the toolchain matches the local one.
 name: ci
 
@@ -21,8 +21,20 @@ env:
   RUST_VERSION: "1.99.1"
 
 jobs:
-  typescript:
+  licences:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Licences of the whole Rust workspace for every target (deny.toml); a Docker action, so Linux only.
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          command: check licenses
+
+  typescript:
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

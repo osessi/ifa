@@ -1,38 +1,11 @@
 # Step 12 crates on Windows (tests + clippy) and Linux (build + Rust licence check).
-# macOS is checked in ci.yml.
+# macOS and the Rust licence check run in ci.yml.
 # Actions are pinned to full commit SHAs (tag in the comment); the toolchain matches the local one.
 name: crates-windows
 
+# Manual only until Windows support lands (branch etape-11-plateformes); then restore the push and
+# pull_request triggers on the crates' paths.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "crates/ifa-dictation/**"
-      - "crates/ifa-meeting/**"
-      - "crates/ifa-taps/**"
-      - "crates/ifa-platform/**"
-      - "crates/ifa-screen/**"
-      - "crates/ifa-voice/**"
-      - "scripts/models.json"
-      - "scripts/fetch-models.mjs"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "deny.toml"
-      - ".github/workflows/crates-windows.yml"
-  pull_request:
-    paths:
-      - "crates/ifa-dictation/**"
-      - "crates/ifa-meeting/**"
-      - "crates/ifa-taps/**"
-      - "crates/ifa-platform/**"
-      - "crates/ifa-screen/**"
-      - "crates/ifa-voice/**"
-      - "scripts/models.json"
-      - "scripts/fetch-models.mjs"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "deny.toml"
-      - ".github/workflows/crates-windows.yml"
   workflow_dispatch:
 
 permissions:
