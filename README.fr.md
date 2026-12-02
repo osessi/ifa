@@ -76,4 +76,4 @@ Merci de lire le [code de conduite](CODE_OF_CONDUCT.md). Pour signaler un probl�
 
 Ifa est distribué sous [licence Apache 2.0](LICENSE). Il contient du code adapté de projets sous licence MIT ; voir [NOTICE](NOTICE) et [docs/third-party-origins.md](docs/third-party-origins.md).
 
-Créé par [Olivier Sêssi KAKPO](https://github.com/osessi).
+Créé par [Sêssi](https://github.com/osessi).

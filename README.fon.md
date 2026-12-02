@@ -28,4 +28,4 @@ Azɔ̌wàtɔ́ lɛ bǐ wá kúɖé ! Xà [CONTRIBUTING.md](CONTRIBUTING.md) (ɖ�
 
 ## Licence
 
-[Apache 2.0](LICENSE) · Olivier Sêssi KAKPO ɖó Ifa ([osessi](https://github.com/osessi)).
+[Apache 2.0](LICENSE) · Sêssi ɖó Ifa ([osessi](https://github.com/osessi)).

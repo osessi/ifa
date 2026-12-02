@@ -76,4 +76,4 @@ Please read the [Code of Conduct](CODE_OF_CONDUCT.md). To report a security issu
 
 Ifa is licensed under the [Apache License 2.0](LICENSE). It includes code adapted from MIT-licensed projects; see [NOTICE](NOTICE) and [docs/third-party-origins.md](docs/third-party-origins.md).
 
-Created by [Olivier Sêssi KAKPO](https://github.com/osessi).
+Created by [Sêssi](https://github.com/osessi).
