@@ -2,9 +2,13 @@
 
 # Ifa
 
-**Nǔnywɛ xwitixwiti sín nǔ e nɔ nɔ ɔdinatɛ́ɛ towe jí é ɖé, bo lidǒ ɖò aca Vodun tɔn mɛ.**
+**Alɔdómɛtɔ́ AI tavo jí tɔn e nɔ w'azɔ̌ ɖò xá ɔ mɛ é ɖé. Vodun sín aca Benin tɔn wɛ sɔ́ ayi ɖó jǐ tɔn ɖò nǔ e è nɔ mɔ lɛ é kpo nǔ e è nɔ lin lɛ é kpo mɛ.**
+
+<sub>Un assistant IA de bureau qui fonctionne en local. Son univers, visuel comme conceptuel, s'inspire de la culture vodun du Bénin.<br>A local-first desktop AI assistant. Its world, visual and conceptual, is inspired by the Vodun culture of Benin.</sub>
 
 [English](README.md) · [Français](README.fr.md) · **Fɔ̀ngbè**
+
+<img src="docs/assets/demo.gif" alt="Ifa" width="100%">
 
 </div>
 

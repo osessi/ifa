@@ -2,14 +2,16 @@
 
 # Ifa
 
-**A local-first desktop AI agent rooted in Vodun culture.**
+**A local-first desktop AI assistant. Its world, visual and conceptual, is inspired by the Vodun culture of Benin.**
+
+<sub>Un assistant IA de bureau qui fonctionne en local. Son univers, visuel comme conceptuel, s'inspire de la culture vodun du Bénin.<br>Alɔdómɛtɔ́ AI tavo jí tɔn e nɔ w'azɔ̌ ɖò xá ɔ mɛ é ɖé. Vodun sín aca Benin tɔn wɛ sɔ́ ayi ɖó jǐ tɔn ɖò nǔ e è nɔ mɔ lɛ é kpo nǔ e è nɔ lin lɛ é kpo mɛ.</sub>
 
 [![CI](https://github.com/osessi/ifa/actions/workflows/ci.yml/badge.svg)](https://github.com/osessi/ifa/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 **English** · [Français](README.fr.md) · [Fɔ̀ngbè](README.fon.md)
 
-<img src="docs/assets/orb-states.png" alt="Ifa's orb in its states: sleeping, listening, thinking, consulting its memory, acting, waiting for confirmation, speaking" width="100%">
+<img src="docs/assets/demo.gif" alt="Ifa guided demo" width="100%">
 
 </div>
 
@@ -40,7 +42,7 @@ Many projects do one part of this: act on the computer, drive the browser, remem
 |---|---|
 | <img src="docs/assets/memory-graph.png" alt="The memory graph: people, projects, places and moments around you"> | <img src="docs/assets/settings.png" alt="Ifa's settings, General tab"> |
 
-<p align="center"><img src="docs/assets/demo.png" alt="The guided demo: « Voici Ifa »" width="70%"></p>
+<img src="docs/assets/orb-states.png" alt="Ifa's orb in its states: sleeping, listening, thinking, consulting its memory, acting, waiting for confirmation, speaking" width="100%">
 
 The interface is in French for now.
 
