@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "apps/desktop/src-tauri"]
+
+[workspace.package]
+license = "Apache-2.0"
 # Cargo refuse un workspace vide : crates/ contient au moins ifa-vault.
 
 # Images de test (réduction, JPEG) : la crate image optimisée même en debug.

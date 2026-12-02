@@ -2,6 +2,7 @@
 name = "ifa-desktop"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 description = "Cœur de bureau d'Ifa : fenêtres, supervision du cerveau Node, coffre."
 

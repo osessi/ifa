@@ -1,0 +1,11 @@
+Ifa
+Copyright 2026 Olivier Sêssi KAKPO
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes source code adapted from the following projects, used under the MIT License:
+- Handy, Copyright (c) 2025 CJ Pais
+- Coucou, Copyright (c) 2026 Louis Raillé
+
+The adapted files, the upstream files and commits they come from, and the copyright lines
+are listed in docs/third-party-origins.md.

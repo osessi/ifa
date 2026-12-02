@@ -2,6 +2,7 @@
 name = "ifa-vault"
 version = "0.0.0"
 edition = "2021"
+license.workspace = true
 publish = false
 description = "Coffre de secrets (trousseau système) et amorçage de la clé de base de données."
 
