@@ -190,8 +190,9 @@ describe('log guards', () => {
 // Every file that names Coucou or Handy code (ported, adapted, "after", "follows") has a row in
 // docs/third-party-origins.md, and every row names files that exist.
 describe('third-party origins', () => {
-  // This guard, and spike notes that only name an upstream idea (the code they describe has its row).
-  const NOT_PORTED = new Set(['apps/desktop/src/guards.test.ts', 'spikes/s2-paste/src/bin/paste_into.rs', 'spikes/s2-paste/src/lib.rs', 'spikes/s3-stt/src/main.rs']);
+  // This guard, the NOTICE file (the attribution itself), and spike notes that only name an upstream
+  // idea (the code they describe has its row).
+  const NOT_PORTED = new Set(['apps/desktop/src/guards.test.ts', 'NOTICE', 'spikes/s2-paste/src/bin/paste_into.rs', 'spikes/s2-paste/src/lib.rs', 'spikes/s3-stt/src/main.rs']);
 
   it('origins_complete', () => {
     const doc = readFileSync(join(REPO, 'docs/third-party-origins.md'), 'utf8');
@@ -203,7 +204,7 @@ describe('third-party origins', () => {
     );
     const tracked = execFileSync('git', ['ls-files'], { cwd: REPO, encoding: 'utf8' })
       .split('\n')
-      .filter((f) => f && !/^(docs|\.superpowers)\//.test(f) && !f.endsWith('.md') && existsSync(join(REPO, f)));
+      .filter((f) => f && !/^docs\//.test(f) && !f.endsWith('.md') && existsSync(join(REPO, f)));
     const citing = tracked.filter((f) => /\b(Coucou|Handy)\b/.test(readFileSync(join(REPO, f), 'utf8')));
     expect(citing.length).toBeGreaterThan(20);
     expect(citing.filter((f) => !rows.has(f) && !NOT_PORTED.has(f))).toEqual([]);
