@@ -1,5 +1,5 @@
 # Step 12 crates on Windows (tests + clippy) and Linux (build + Rust licence check).
-# macOS is tested locally: the repository's free CI minutes are limited.
+# macOS is checked in ci.yml.
 # Actions are pinned to full commit SHAs (tag in the comment); the toolchain matches the local one.
 name: crates-windows
 

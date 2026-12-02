@@ -37,7 +37,6 @@ The full build notes (speech models, whisper.cpp, sherpa-onnx) are in [docs/buil
 ## Checks to run before a pull request
 
 ```sh
-pnpm lint
 pnpm test
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

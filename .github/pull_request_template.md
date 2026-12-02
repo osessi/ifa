@@ -8,7 +8,7 @@
 
 ## Checklist
 
-- [ ] `pnpm lint` and `pnpm test` pass
+- [ ] `pnpm test` passes
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
 - [ ] Tests added or updated for the change in behaviour
 - [ ] Any reused third-party code is listed in `docs/third-party-origins.md`
