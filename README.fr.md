@@ -9,7 +9,7 @@
 
 [English](README.md) · **Français** · [Fɔ̀ngbè](README.fon.md)
 
-<!-- VISUAL: orb GIF (docs/assets/orb.gif) -->
+<img src="docs/assets/orb-states.png" alt="L'orbe d'Ifa dans ses états : au repos, à l'écoute, réfléchit, consulte sa mémoire, agit, attend votre confirmation, parle" width="100%">
 
 </div>
 
@@ -33,6 +33,14 @@ Beaucoup de projets font une partie de tout cela : agir sur l'ordinateur, pilote
 - **Legba, le gardien.** Chaque action passe par un moteur de règles : confirmation avant d'envoyer, de publier ou de supprimer ; Touch ID pour tout ce qui touche à l'argent ; protection contre l'injection de consignes ; un journal infalsifiable ; une base de données chiffrée.
 - **Vos modèles, votre choix.** Il fonctionne 100 % en local avec de petits modèles (llama.cpp), ou avec le fournisseur en ligne de votre choix (Anthropic, OpenAI, OpenRouter et d'autres) avec votre propre clé. Chaque source peut rester strictement locale.
 - **Extensible.** Les modules (Bô) ajoutent des outils, y compris n'importe quel serveur MCP, avec des permissions contrôlées par Legba.
+
+## Captures d'écran
+
+| Mémoire | Réglages |
+|---|---|
+| <img src="docs/assets/memory-graph.png" alt="Le graphe de la mémoire : personnes, projets, lieux et moments autour de vous"> | <img src="docs/assets/settings.png" alt="Les réglages d'Ifa, onglet Général"> |
+
+<p align="center"><img src="docs/assets/demo.png" alt="La démo guidée : « Voici Ifa »" width="70%"></p>
 
 ## État du projet
 

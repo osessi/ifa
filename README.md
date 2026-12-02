@@ -9,7 +9,7 @@
 
 **English** · [Français](README.fr.md) · [Fɔ̀ngbè](README.fon.md)
 
-<!-- VISUAL: orb GIF (docs/assets/orb.gif) -->
+<img src="docs/assets/orb-states.png" alt="Ifa's orb in its states: sleeping, listening, thinking, consulting its memory, acting, waiting for confirmation, speaking" width="100%">
 
 </div>
 
@@ -33,6 +33,16 @@ Many projects do one part of this: act on the computer, drive the browser, remem
 - **Legba, the guardian.** Every action goes through a policy engine: confirmation before sending, publishing or deleting; Touch ID for anything financial; protection against prompt injection; a tamper-evident log; an encrypted database.
 - **Your models, your choice.** Works 100 % locally with small models (llama.cpp), or with the online provider you pick (Anthropic, OpenAI, OpenRouter and others) using your own key. Each source can be kept local only.
 - **Extensible.** Modules (Bô) add tools, including any MCP server, with their permissions checked by Legba.
+
+## Screenshots
+
+| Memory | Settings |
+|---|---|
+| <img src="docs/assets/memory-graph.png" alt="The memory graph: people, projects, places and moments around you"> | <img src="docs/assets/settings.png" alt="Ifa's settings, General tab"> |
+
+<p align="center"><img src="docs/assets/demo.png" alt="The guided demo: « Voici Ifa »" width="70%"></p>
+
+The interface is in French for now.
 
 ## Status
 
