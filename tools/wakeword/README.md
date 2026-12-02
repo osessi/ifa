@@ -2,7 +2,7 @@
 
 Chaîne reproductible qui entraîne les modèles de mot d'éveil d'Ifa (« Ifa », « Hé Fa », « Fa, stop ») sur l'architecture openWakeWord. C'est un **outil de développement** : rien de ce dossier n'est livré avec le produit, seuls les modèles ONNX exportés le sont.
 
-Étapes (voir `docs/plans/2026-10-21-etape-2b-eveil.md`) : téléchargement sous manifeste de licences → synthèse de positifs → augmentation → caractéristiques → entraînement → évaluation → export.
+Étapes : téléchargement sous manifeste de licences → synthèse de positifs → augmentation → caractéristiques → entraînement → évaluation → export.
 
 ## Installation
 
