@@ -3,44 +3,43 @@
 Developer notes: prerequisites, commands, speech and language models, and how each part is built.
 For a quick start, see the [README](../README.md); for the contribution workflow, see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-## Prérequis
+## Prerequisites
 
-- Node.js 22 (voir `.nvmrc`) et pnpm 10
-- Rust (toolchain stable, voir `rust-toolchain.toml`)
-- cmake (`brew install cmake`) : requis à la compilation de whisper.cpp (crate `ifa-voice`), donc par `cargo build` et `cargo test --workspace`
+- Node.js 22 (see `.nvmrc`) and pnpm 10
+- Rust (stable toolchain, see `rust-toolchain.toml`)
+- cmake (`brew install cmake`): needed to compile whisper.cpp (crate `ifa-voice`), so by `cargo build` and `cargo test --workspace`
 
-## Commandes
+## Commands
 
 ```sh
 pnpm install
 pnpm build
 pnpm test
-pnpm lint
 cargo test --workspace
 ```
 
-## Modèles
+## Models
 
-Les modèles de la chaîne vocale (VAD, empreinte vocale, whisper) et ONNX Runtime ne sont pas versionnés : `scripts/models.json` liste leurs URL, licences et empreintes SHA-256.
+The speech pipeline models (VAD, voiceprint, whisper) and ONNX Runtime are not versioned: `scripts/models.json` lists their URLs, licences and SHA-256 hashes.
 
 ```sh
-node scripts/fetch-models.mjs                # dossier de développement de l'app (affiché à la fin)
-node scripts/fetch-models.mjs <dossier>      # dossier au choix
-node scripts/fetch-models.mjs <dossier> --runtime-only   # ONNX Runtime seul (utilisé par `bundle`)
+node scripts/fetch-models.mjs                # the app's development folder (printed at the end)
+node scripts/fetch-models.mjs <dir>          # a folder of your choice
+node scripts/fetch-models.mjs <dir> --runtime-only   # ONNX Runtime only (used by `bundle`)
 ```
 
-Le script vérifie chaque fichier et ne retélécharge pas un fichier déjà valide. `pnpm --filter @ifa/desktop bundle` récupère ONNX Runtime dans `apps/desktop/src-tauri/binaries/` et l'embarque dans `Frameworks/` du bundle.
+The script checks every file and never downloads a valid file again. `pnpm --filter @ifa/desktop bundle` fetches ONNX Runtime into `apps/desktop/src-tauri/binaries/` and embeds it in the bundle's `Frameworks/`.
 
-Les tests qui exigent les modèles sont marqués `#[ignore]` ; ils lisent le dossier dans `IFA_MODELS_DIR` :
+Tests that need the models are marked `#[ignore]`; they read the folder from `IFA_MODELS_DIR`:
 
 ```sh
 node scripts/fetch-models.mjs "$IFA_MODELS_DIR"
-IFA_MODELS_DIR=<dossier> cargo test -p ifa-voice -- --ignored
+IFA_MODELS_DIR=<dir> cargo test -p ifa-voice -- --ignored
 ```
 
-### Compilation de whisper.cpp
+### Building whisper.cpp
 
-Sur Mac Intel, whisper tourne sur le processeur seul (Metal produit une sortie incohérente) ; Metal n'est activé que sur `aarch64-apple-darwin`. Pour un binaire distribuable sur x86_64, ne pas cibler le processeur de la machine de build mais demander AVX2 explicitement (les variables `GGML_*` sont transmises à cmake) :
+On Intel Macs, whisper runs on the CPU only (Metal produces inconsistent output); Metal is enabled only on `aarch64-apple-darwin`. For a distributable x86_64 binary, do not target the build machine's CPU: ask for AVX2 explicitly (the `GGML_*` variables are passed to cmake):
 
 ```sh
 GGML_NATIVE=OFF GGML_AVX2=ON GGML_FMA=ON GGML_F16C=ON cargo build --release
@@ -79,52 +78,51 @@ on request. Their tests (`crates/ifa-voice/tests/owner_asr.rs`) read them from `
 
 ## Structure
 
-- `apps/` : applications (cerveau, bureau)
-- `packages/` : paquets partagés (protocole)
-- `crates/` : crates Rust
+- `apps/`: applications (brain, desktop)
+- `packages/`: shared packages (protocol)
+- `crates/`: Rust crates
 
-## Modèle local
+## Local model
 
-Le cerveau fait tourner un petit modèle sur la machine (llama.cpp par `node-llama-cpp`) pour les
-commandes simples et le routage, dans un processus séparé (`llm-worker`) lancé avec un
-environnement vide : aucun secret n'y entre, et le cerveau ne charge jamais un GGUF lui-même.
-Chaque message de ce processus est vérifié (schéma, taille de ligne, texte diffusé) ; toute sortie
-non conforme l'arrête. **Risque résiduel** : il tourne sous le même utilisateur, sans bac à sable ;
-un GGUF piégé exploitant llama.cpp pourrait lire les fichiers de l'utilisateur ou ouvrir le réseau
-(mais pas la clé de la base ni les clés d'API, qui restent dans le trousseau et le cerveau). Suite
-prévue : profil `sandbox-exec` macOS (lecture du seul dossier des modèles, sans réseau) ou compte
-de service à faibles privilèges. Le palier est choisi d'après le matériel (`apps/brain/src/models/local/tiers.ts`,
-seul endroit où figurent les modèles locaux) :
+The brain runs a small model on the machine (llama.cpp through `node-llama-cpp`) for simple
+commands and routing, in a separate process (`llm-worker`) started with an empty environment: no
+secret gets in, and the brain never loads a GGUF itself. Every message from this process is checked
+(schema, line size, streamed text); any non-conforming output stops it. **Residual risk**: it runs
+as the same user, without a sandbox; a booby-trapped GGUF exploiting llama.cpp could read the user's
+files or open the network (but not the database key or the API keys, which stay in the keychain and
+the brain). Planned next: a macOS `sandbox-exec` profile (read access to the models folder only, no
+network) or a low-privilege service account. The tier is chosen from the hardware
+(`apps/brain/src/models/local/tiers.ts`, the only place where local models are listed):
 
-| palier | condition | modèle | GPU | contexte |
+| tier | condition | model | GPU | context |
 |---|---|---|---|---|
-| `cpu-s` | sans Metal (Mac Intel, PC) | Qwen3-1.7B Q4_K_M (≈ 1,1 Go) | non | 4 096 |
-| `cpu-m` | jamais détecté : choix de l'utilisateur ou suggestion du banc d'essai | Qwen3-4B-Instruct-2507 Q4_K_M (≈ 2,5 Go) | non | 4 096 |
-| `metal-s` | Apple Silicon, RAM < 16 Go | Qwen3-1.7B Q4_K_M | Metal | 4 096 |
-| `metal-m` | Apple Silicon, 16 à 32 Go | Qwen3-4B-Instruct-2507 Q4_K_M | Metal | 8 192 |
-| `metal-l` | Apple Silicon, RAM ≥ 32 Go | Qwen3-8B Q4_K_M (≈ 5,0 Go) | Metal | 8 192 |
+| `cpu-s` | no Metal (Intel Mac, PC) | Qwen3-1.7B Q4_K_M (≈ 1.1 GB) | no | 4,096 |
+| `cpu-m` | never detected: the user's choice or the bench's suggestion | Qwen3-4B-Instruct-2507 Q4_K_M (≈ 2.5 GB) | no | 4,096 |
+| `metal-s` | Apple Silicon, RAM < 16 GB | Qwen3-1.7B Q4_K_M | Metal | 4,096 |
+| `metal-m` | Apple Silicon, 16 to 32 GB | Qwen3-4B-Instruct-2507 Q4_K_M | Metal | 8,192 |
+| `metal-l` | Apple Silicon, RAM ≥ 32 GB | Qwen3-8B Q4_K_M (≈ 5.0 GB) | Metal | 8,192 |
 
-Metal n'est utilisé que par un processus arm64 natif (jamais sous Rosetta). Profil `auto` : ultraléger
-(palier plus bas, modèle chargé à la demande et déchargé après 120 s d'inactivité) sous 16 Go ou sur
-batterie, réactif (modèle résident) sinon. Réglages : `resources.profile`, `models.local.tier_override`,
+Metal is only used by a native arm64 process (never under Rosetta). `auto` profile: ultra-light
+(lower tier, model loaded on demand and unloaded after 120 s of inactivity) under 16 GB or on
+battery, responsive (resident model) otherwise. Settings: `resources.profile`, `models.local.tier_override`,
 `models.local.enabled`, `models.local.model`, `models.local.suggested_tier`.
 
-**Rien n'est téléchargé sans demande.** La bibliothèque (`models.local.library`) propose les modèles
-recommandés pour la machine ; un clic (`models.local.download`) télécharge depuis Hugging Face (commit
-épinglé, SHA-256 et taille vérifiés, espace disque contrôlé, reprise, annulation, suppression). On peut
-aussi ajouter n'importe quel GGUF par dépôt + fichier ou URL `https://huggingface.co/…/resolve/…`, puis
-l'attribuer à un rôle (`{ provider: 'local', model: <id> }`). Fichiers dans `<modelsDir>/llm/`.
+**Nothing is downloaded without a request.** The library (`models.local.library`) offers the models
+recommended for the machine; one click (`models.local.download`) downloads from Hugging Face (pinned
+commit, SHA-256 and size checked, disk space controlled, resume, cancel, delete). Any GGUF can also
+be added by repository + file or by a `https://huggingface.co/…/resolve/…` URL, then assigned to a
+role (`{ provider: 'local', model: <id> }`). Files go to `<modelsDir>/llm/`.
 
-`pnpm install` ne compile jamais llama.cpp : le script d'installation de `node-llama-cpp` est ignoré
-(`pnpm.ignoredBuiltDependencies`) et le binaire précompilé de la plate-forme vient de ses paquets
-`@node-llama-cpp/*` ; `node apps/brain/build.mjs` copie ce seul binaire dans le paquet du cerveau (`dist/llm-worker.mjs` le charge).
+`pnpm install` never compiles llama.cpp: the install script of `node-llama-cpp` is ignored
+(`pnpm.ignoredBuiltDependencies`) and the platform's prebuilt binary comes from its `@node-llama-cpp/*`
+packages; `node apps/brain/build.mjs` copies that single binary into the brain's package (`dist/llm-worker.mjs` loads it).
 
-Banc d'essai (télécharge le modèle, processeur seul, aucune autorisation système) :
+Bench (downloads the model, CPU only, no system permission):
 
 ```sh
-node scripts/fetch-models.mjs <dossier> --llm cpu-s
-pnpm --filter @ifa/brain eval:local -- --tier cpu-s --models <dossier>
-IFA_LLM_DIR=<dossier> pnpm --filter @ifa/brain test -- local-model   # essai réel (facultatif)
+node scripts/fetch-models.mjs <dir> --llm cpu-s
+pnpm --filter @ifa/brain eval:local -- --tier cpu-s --models <dir>
+IFA_LLM_DIR=<dir> pnpm --filter @ifa/brain test -- local-model   # real run (optional)
 ```
 
 ## Daily life
@@ -145,26 +143,26 @@ button opens the panel (tasks, reminders, running jobs, latest actions). Everyth
 The **Sécurité** tab sets, per sensitive source, whether its content may reach an online model, only the
 local model, or is refused. Activity tracking and screen time belong to the Memory settings.
 
-## Modèle d'embeddings
+## Embedding model
 
-La mémoire range ses souvenirs par le sens grâce à un petit modèle d'embeddings local (GGUF), choisi
-une fois pour toutes d'après le palier *détecté* (`apps/brain/src/memory/embedding/models.ts`, seul
-endroit où figurent ces modèles ; commits, SHA-256 et tailles dans `scripts/models.json`, groupe
-`embedding`) :
+The memory files its memories by meaning thanks to a small local embedding model (GGUF), chosen
+once and for all from the *detected* tier (`apps/brain/src/memory/embedding/models.ts`, the only
+place where these models are listed; commits, SHA-256 and sizes in `scripts/models.json`, group
+`embedding`):
 
-| paliers | modèle | dimensions | taille | licence |
+| tiers | model | dimensions | size | licence |
 |---|---|---|---|---|
-| `cpu-s`, `cpu-m`, `metal-s` | IBM Granite Embedding 278M multilingual Q8_0 | 768 | ≈ 0,30 Go | Apache-2.0 |
-| `metal-m`, `metal-l` | Qwen3-Embedding-0.6B Q8_0 | 1 024 | ≈ 0,64 Go | Apache-2.0 |
+| `cpu-s`, `cpu-m`, `metal-s` | IBM Granite Embedding 278M multilingual Q8_0 | 768 | ≈ 0.30 GB | Apache-2.0 |
+| `metal-m`, `metal-l` | Qwen3-Embedding-0.6B Q8_0 | 1,024 | ≈ 0.64 GB | Apache-2.0 |
 
-Il tourne dans son propre processus `llm-worker` (environnement vide, sortie vérifiée, priorité
-basse `nice 10`), chargé à la première demande et déchargé après 120 s d'inactivité ; 2 fils sur
-batterie, sinon `min(4, max(1, cœurs physiques / 2))` ; Metal seulement sur Apple Silicon natif. Il
-apparaît dans la bibliothèque (`models.local.library`, `group: 'embedding'`) et ne se télécharge que
-sur demande (`models.local.download`, mêmes contrôles), dans `<modelsDir>/embedding/`. Sans lui, la
-mémoire cherche par les mots seulement.
+It runs in its own `llm-worker` process (empty environment, checked output, low priority
+`nice 10`), loaded on the first request and unloaded after 120 s of inactivity; 2 threads on
+battery, otherwise `min(4, max(1, physical cores / 2))`; Metal only on native Apple Silicon. It
+appears in the library (`models.local.library`, `group: 'embedding'`) and is only downloaded on
+request (`models.local.download`, same checks), into `<modelsDir>/embedding/`. Without it, the
+memory searches by words only.
 
 ```sh
-node scripts/fetch-models.mjs <dossier> --embedding cpu-s
-IFA_EMBED_DIR=<dossier> pnpm --filter @ifa/brain test -- embedding   # essai réel (facultatif)
+node scripts/fetch-models.mjs <dir> --embedding cpu-s
+IFA_EMBED_DIR=<dir> pnpm --filter @ifa/brain test -- embedding   # real run (optional)
 ```
